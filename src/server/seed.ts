@@ -4,6 +4,16 @@ import type { Store } from './store';
 /** Synthetic habitats from fixtures/habitats/*.json, resolved at build time. */
 const files = import.meta.glob<{ default: unknown }>('../../fixtures/habitats/*.json', { eager: true });
 
+/**
+ * Memory lane hook: `export function seed(store, habitatId)` from
+ * src/server/memory/index.ts imports dated history into claims. It runs in the
+ * habitat's seeding transaction on every boot and after each reset, so it must
+ * be idempotent and synchronous.
+ */
+type MemorySeed = (store: Store, habitatId: string) => void;
+const memoryModules = import.meta.glob<{ seed?: MemorySeed }>('./memory/index.ts', { eager: true });
+const defaultMemorySeed = Object.values(memoryModules)[0]?.seed;
+
 export function habitatFixtures(): HabitatFixture[] {
   return Object.values(files)
     .map((m) => HabitatFixture.parse(m.default))
@@ -17,7 +27,7 @@ export function seedHabitats(store: Store): HabitatSummary[] {
   return fixtures.map(({ history: _h, ...summary }) => summary);
 }
 
-export function seedHabitat(store: Store, f: HabitatFixture): void {
+export function seedHabitat(store: Store, f: HabitatFixture, memorySeed: MemorySeed | undefined = defaultMemorySeed): void {
   const { history, ...summary } = f;
   store.db.transaction(() => {
     store.upsertHabitat(summary);
@@ -42,6 +52,7 @@ export function seedHabitat(store: Store, f: HabitatFixture): void {
       } as Artifact;
       store.insertArtifact(artifact, { habitatId: f.id, at, seedKey: h.key });
     }
+    memorySeed?.(store, f.id);
   })();
 }
 

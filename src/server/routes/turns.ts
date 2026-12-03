@@ -1,6 +1,6 @@
 import type { FastifyPluginAsync } from 'fastify';
 import { randomUUID } from 'node:crypto';
-import { ApiPaths, InferenceStep, TurnEvent, TurnRequest, type EgressReservation, type HostContext, type InferenceItem, type Provenance } from '../../shared/contracts';
+import { ApiPaths, InferenceStep, TurnEvent, TurnRequest, type StoredArtifact, type EgressReservation, type HostContext, type InferenceItem, type Provenance } from '../../shared/contracts';
 import { execute } from '../executor';
 
 const TURN_DEADLINE_MS = 30_000;
@@ -107,11 +107,16 @@ const turns: FastifyPluginAsync = async (app) => {
           if (++calls > MAX_CALLS) break;
           proposedThisRound++;
           const callId = `call_${randomUUID()}`;
-          items.push({ type: 'tool_call', callId, capability: step.capability, args: step.args });
+          // providerState stays in this turn's in-memory items only; events and the store get capability and args.
+          items.push({ type: 'tool_call', callId, capability: step.capability, args: step.args, providerState: step.providerState });
           send({ type: 'tool.proposed', callId, capability: step.capability, args: step.args });
           store.startToolCall({ id: callId, turnId, habitatId, capability: step.capability, args: step.args });
           send({ type: 'tool.started', callId });
-          const outcome = await execute(app.frank, { capability: step.capability, args: step.args }, host, abort.signal);
+          // The call record and artifacts are stored in the executor's transaction that settles confirmed effects.
+          let stored: StoredArtifact[] = [];
+          const outcome = await execute(app.frank, { capability: step.capability, args: step.args }, host, abort.signal, (r) => {
+            stored = store.finishToolCall({ id: callId, turnId, habitatId }, r);
+          });
           if (!outcome.ok) {
             store.finishToolCall({ id: callId, turnId, habitatId }, { failure: outcome.failure });
             items.push({ type: 'tool_result', callId, capability: step.capability, ok: false, output: outcome.failure });
@@ -119,7 +124,6 @@ const turns: FastifyPluginAsync = async (app) => {
             continue;
           }
           const { result } = outcome;
-          const stored = store.finishToolCall({ id: callId, turnId, habitatId }, result);
           items.push({ type: 'tool_result', callId, capability: step.capability, ok: true, output: { content: result.content, provenance: result.provenance } });
           send({ type: 'tool.completed', callId, provenance: result.provenance });
           for (const s of stored) send({ type: 'artifact', callId, stored: s });

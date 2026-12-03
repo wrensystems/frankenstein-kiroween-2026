@@ -45,6 +45,12 @@ store.reserveInference(habitat, provider, account, usd, turnId) · store.settleI
 | Recall | `src/server/memory/index.ts` default `(store) => Recall` | `retrieve(habitatId, RetrievalQuery): RetrievalResult`. Without it boot installs an empty recall with `ready: false`. Exposed as `app.frank.recall`. |
 | Reconcile | `Organ.reconcile?(effect, ctx)` → `ReconcileVerdict` | Called by `reconcileUnknownEffects` at boot (and by the work tick if it wants). No approval in ctx. |
 | Context | `organContext(deps, organ, host, signal)` in `executor.ts` | The single way any caller builds an `OrganContext`. |
+| Settlement | `execute(deps, req, host, signal, persist)` | An organ's `confirmed` is held until `persist` (store artifacts and call) succeeds, in one transaction. A failed store or invalid result leaves the effect `unknown` with its remote ID for `reconcile()`. |
+| Memory seed | `export function seed(store, habitatId)` in `src/server/memory/index.ts` | Called inside each habitat's seeding transaction, on boot and after reset; idempotent and synchronous. |
+| Provider state | `providerState` on `InferenceStep`/`InferenceItem` `tool_call` | Adapter-private, in memory for the turn only; never streamed, logged or stored. |
+| Budget | `GET /api/inference/budget` → `ProviderBudget` | The provider account's global row. |
+
+`requiredGrants` is descriptive: upstream scopes shown to the person. The executor does not check it; an adapter whose scopes are missing reports `unlinked` or `expired`.
 
 ## Turn stream
 

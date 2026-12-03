@@ -4,10 +4,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { Artifact, TurnEvent, TurnRequest, type ClaimInput, type Organ, type OrganContext } from '../src/shared/contracts';
+import { Artifact, InferenceItem, InferenceStep, TurnEvent, TurnRequest, type ClaimInput, type Organ, type OrganContext, type OrganResult } from '../src/shared/contracts';
 import { discoverServices, loadRecall, startServices, type HostService } from '../src/server/lifecycle';
 import { migrations } from '../src/server/migrations';
+import { execute } from '../src/server/executor';
+import { payloadFingerprint } from '../src/server/fingerprint';
 import { reconcileUnknownEffects } from '../src/server/reconcile';
+import { seedHabitat } from '../src/server/seed';
 import { Registry } from '../src/server/registry';
 import { migrate, openStore } from '../src/server/store';
 
@@ -250,6 +253,71 @@ describe('startup reconciliation runner', () => {
   });
 });
 
+describe('host settles confirmed effects only after the result is stored', () => {
+  const NOW = () => new Date(T0);
+  function setup(result: (fx: OrganContext) => unknown = () => ({ content: {}, artifacts: [], provenance: { source: { name: 'Fake' }, retrievedAt: T0, rights: { status: 'owner', credit: 'x' }, sensitivity: 'personal', dataOrigin: 'fictional', execution: 'simulated' } })) {
+    const { store } = clockedStore();
+    const a = store.createApproval({ habitatId: 'hab_a', actorId: 'ses_1', capability: 'task.create', effect: 'write', target: 'tasks:test/inbox', payload: {}, payloadFingerprint: payloadFingerprint('task.create', 'tasks:test/inbox', {}), ttlMs: 60_000 });
+    store.approve('hab_a', 'ses_1', a.id);
+    const seen: (string | undefined)[] = [];
+    const organ: Organ = {
+      name: 'task.create', title: 'Task', description: 'fake', effect: 'write', args: z.object({}), result: z.object({}),
+      allowedTargets: ['tasks:test'], requiredGrants: [], dataClasses: [], timeoutMs: 1000, artifactKinds: [],
+      connection: () => ({ state: 'ready' }), target: () => 'tasks:test/inbox',
+      async run(_args, ctx) {
+        ctx.effects.claim({ effectKey: 'task.create:settle01', capability: 'task.create', destination: 'tasks:test/inbox', payloadFingerprint: 'sha256:abcd1234' });
+        ctx.effects.update('task.create:settle01', { status: 'dispatched' });
+        ctx.effects.update('task.create:settle01', { status: 'confirmed', remoteId: 'remote_1' });
+        seen.push(ctx.effects.get('task.create:settle01')?.status);
+        return result(ctx) as OrganResult; // the invalid-result case lies on purpose
+      },
+    };
+    const host = { habitatId: 'hab_a', actor: { kind: 'person' as const, id: 'ses_1' }, deadline: new Date(Date.parse(T0) + 60_000).toISOString(), budget: {} };
+    const run = (persist?: () => void) => execute({ store, registry: new Registry([organ]), now: NOW }, { capability: 'task.create', args: {} }, host, undefined, persist);
+    return { store, run, seen, status: () => store.effects('hab_a').get('task.create:settle01') };
+  }
+
+  it('confirms in the same transaction as persist, and the organ sees its own confirmation meanwhile', async () => {
+    const s = setup();
+    let during: string | undefined;
+    const out = await s.run(() => (during = s.status()?.status));
+    expect(out.ok).toBe(true);
+    expect(s.seen).toEqual(['confirmed']);
+    expect(during).toBe('dispatched'); // not yet confirmed while storing
+    expect(s.status()).toMatchObject({ status: 'confirmed', remoteId: 'remote_1' });
+  });
+
+  it('a failed store leaves the effect unknown with its remote ID, so it can be reconciled and replayed', async () => {
+    const s = setup();
+    const out = await s.run(() => {
+      throw new Error('disk full');
+    });
+    expect(out).toMatchObject({ ok: false, failure: { state: 'uncertain_effect' } });
+    expect(s.status()).toMatchObject({ status: 'unknown', remoteId: 'remote_1', detail: { reason: expect.stringMatching(/result not stored/) } });
+  });
+
+  it('an invalid result after confirming also leaves it unknown', async () => {
+    const s = setup(() => ({ nope: true }));
+    expect(await s.run()).toMatchObject({ ok: false, failure: { state: 'invalid_result' } });
+    expect(s.status()?.status).toBe('unknown');
+  });
+});
+
+describe('memory seed hook', () => {
+  it('calls the memory lane seed for each habitat inside its seeding transaction', () => {
+    const { store } = clockedStore();
+    const calls: string[] = [];
+    const fixture = { id: 'hab_a', name: 'A (fictional)', dataOrigin: 'fictional' as const, city: 'Halifax', zone: 'America/Halifax', description: 'a', history: [] };
+    seedHabitat(store, fixture, (s, habitatId) => {
+      calls.push(habitatId);
+      s.memory(habitatId).add(claim('seeded from history'));
+    });
+    expect(calls).toEqual(['hab_a']);
+    expect(store.memory('hab_a').list()).toHaveLength(1);
+    expect(() => seedHabitat(store, fixture, () => { throw new Error('bad import'); })).toThrow(/bad import/);
+  });
+});
+
 describe('lifecycle hook', () => {
   it('starts services with the shared executor and stops them in reverse order', async () => {
     const { store } = clockedStore();
@@ -287,6 +355,13 @@ describe('turn and artifact contracts', () => {
       },
     ];
     for (const e of events) expect(TurnEvent.safeParse(e).success, e.type).toBe(true);
+  });
+
+  it('keeps providerState on tool calls inside the turn and strips it from streamed events', () => {
+    const state = { encrypted: 'opaque' };
+    expect(InferenceStep.parse({ type: 'tool_call', capability: 'sky.position', args: {}, providerState: state })).toMatchObject({ providerState: state });
+    expect(InferenceItem.parse({ type: 'tool_call', callId: 'call_1', capability: 'sky.position', args: {}, providerState: state })).toMatchObject({ providerState: state });
+    expect(TurnEvent.parse({ type: 'tool.proposed', callId: 'call_1', capability: 'sky.position', args: {}, providerState: state })).not.toHaveProperty('providerState');
   });
 
   it('stores and reads back each new artifact kind', () => {

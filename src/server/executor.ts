@@ -1,9 +1,16 @@
 import {
   Connection,
+  EFFECT_TRANSITIONS,
   Failure,
   OrganFailure,
   OrganResult,
   type Effect,
+  type EffectClaim,
+  type EffectLedger,
+  type EffectRecord,
+  type EffectState,
+  type EffectUpdate,
+  type NonApplicationProof,
   type HostContext,
   type Organ,
   type OrganContext,
@@ -33,6 +40,12 @@ export async function execute(
   request: { capability: string; args: unknown },
   host: HostContext,
   outerSignal?: AbortSignal,
+  /**
+   * Store the validated result (artifacts, tool call record). Runs in one
+   * transaction with settling the organ's `confirmed` effects, so an effect is
+   * never confirmed without its stored result. Omit it when nothing is stored.
+   */
+  persist?: (result: OrganResult) => void,
 ): Promise<Outcome> {
   const organ = deps.registry.get(request.capability);
   if (!organ) {
@@ -79,32 +92,39 @@ export async function execute(
   const timeout = AbortSignal.timeout(Math.min(organ.timeoutMs, untilDeadline));
   const signal = outerSignal ? AbortSignal.any([timeout, outerSignal]) : timeout;
 
-  const ctx = organContext(deps, organ, callHost, signal);
-
   // A write or delegation that stops without a verdict may still have happened upstream.
   const hasEffect = organ.effect === 'write' || organ.effect === 'delegate';
+  // The host, not the organ, settles `confirmed`: only once the result is stored (see DeferredLedger).
+  const deferred = hasEffect ? new DeferredLedger(deps.store.effects(host.habitatId)) : undefined;
+  const ctx = organContext(deps, organ, callHost, signal);
+  if (deferred) ctx.effects = deferred;
   const uncertain = (why: string) =>
     fail({
       state: 'uncertain_effect',
       message: `${organ.title} ${why}; the action may or may not have happened.`,
       nextStep: 'Check the effects ledger and reconcile with a read before trying again. Do not send it twice.',
     });
+  /** Every non-ok return after run(): a confirmation the organ made is not settled; it becomes unknown. */
+  const stop = (o: Outcome, why: string): Outcome => {
+    deferred?.abandon(why);
+    return o;
+  };
 
   const running = organ.run(args.data, ctx);
   let raw: unknown;
   try {
     raw = await raceAbort(running, signal);
   } catch (err) {
-    if (err instanceof OrganFailure) return fail(err.failure);
+    if (err instanceof OrganFailure) return stop(fail(err.failure), `organ failed: ${err.failure.state}`);
     if (signal.aborted) {
       if (!hasEffect) return fail({ state: 'timeout', message: `${organ.title} did not answer within ${organ.timeoutMs} ms.` });
       // Give the organ a short grace to record its own verdict (e.g. needs_review) and keep it.
       const settled = await settleWithin(running, WRITE_GRACE_MS);
-      if (settled.kind === 'failure') return fail(settled.failure);
-      if (settled.kind !== 'value') return uncertain(`did not finish within ${organ.timeoutMs} ms`);
+      if (settled.kind === 'failure') return stop(fail(settled.failure), `organ failed: ${settled.failure.state}`);
+      if (settled.kind !== 'value') return stop(uncertain(`did not finish within ${organ.timeoutMs} ms`), 'timed out');
       raw = settled.value;
     } else if (hasEffect) {
-      return uncertain(`stopped with an unexpected error (${(err as Error).message})`);
+      return stop(uncertain(`stopped with an unexpected error (${(err as Error).message})`), 'unexpected error');
     } else {
       return fail({ state: 'unavailable', message: `${organ.title} failed: ${(err as Error).message}` });
     }
@@ -112,13 +132,95 @@ export async function execute(
 
   const envelope = OrganResult.safeParse(raw);
   if (!envelope.success) {
-    return fail({ state: 'invalid_result', message: `${organ.title} returned an invalid result envelope.` });
+    return stop(fail({ state: 'invalid_result', message: `${organ.title} returned an invalid result envelope.` }), 'invalid result envelope');
   }
   const content = organ.result.safeParse(envelope.data.content);
   if (!content.success) {
-    return fail({ state: 'invalid_result', message: `${organ.title} returned content outside its result schema.` });
+    return stop(fail({ state: 'invalid_result', message: `${organ.title} returned content outside its result schema.` }), 'invalid result content');
   }
-  return { ok: true, result: { ...envelope.data, content: content.data } };
+  const result = { ...envelope.data, content: content.data };
+  // Store the result (artifacts, tool call) and settle confirmations in one transaction. If storing fails,
+  // the write stays recoverable: unknown with its remote ID, for reconcile() to adopt and replay.
+  try {
+    deps.store.db.transaction(() => {
+      persist?.(result);
+      deferred?.settle();
+    })();
+  } catch (err) {
+    return stop(uncertain(`was done upstream but its result could not be stored here (${(err as Error).message})`), 'result not stored');
+  }
+  return { ok: true, result };
+}
+
+/**
+ * The organ's effects ledger during one executor call. A `confirmed` update is
+ * held (and shown to the organ through get/list) until the host has stored the
+ * result; settle() writes it, abandon() records unknown with the remote ID
+ * instead. A confirmation arriving after the host stopped waiting is recorded
+ * as unknown too. All other moves pass straight through.
+ */
+class DeferredLedger implements EffectLedger {
+  private readonly pending = new Map<string, EffectUpdate>();
+  private closed: string | undefined;
+
+  constructor(private readonly base: EffectLedger) {}
+
+  claim(c: EffectClaim) {
+    return this.base.claim(c);
+  }
+
+  retryAfterProof(key: string, proof: NonApplicationProof) {
+    return this.base.retryAfterProof(key, proof);
+  }
+
+  update(key: string, u: EffectUpdate): EffectRecord {
+    if (this.pending.has(key)) throw new Error(`Effect ${key}: confirmed -> ${u.status} is not allowed`);
+    if (u.status !== 'confirmed') return this.base.update(key, u);
+    if (this.closed) return this.base.update(key, toUnknown(u, `confirmed after the host stopped waiting (${this.closed}); not stored`));
+    const current = this.base.get(key);
+    if (!current) throw new Error(`No effect ${key} in this habitat`);
+    if (!EFFECT_TRANSITIONS[current.status].includes('confirmed')) throw new Error(`Effect ${key}: ${current.status} -> confirmed is not allowed`);
+    this.pending.set(key, u);
+    return this.overlay(current);
+  }
+
+  get(key: string) {
+    const r = this.base.get(key);
+    return r && this.overlay(r);
+  }
+
+  list(status?: EffectState) {
+    const all = this.base.list().map((r) => this.overlay(r));
+    return status ? all.filter((r) => r.status === status) : all;
+  }
+
+  settle(): void {
+    for (const [key, u] of this.pending) this.base.update(key, u);
+    this.pending.clear();
+    this.closed = 'settled';
+  }
+
+  abandon(why: string): void {
+    this.closed = why;
+    for (const [key, u] of this.pending) {
+      try {
+        this.base.update(key, toUnknown(u, `verified upstream but ${why}`));
+      } catch {
+        // Already moved by someone else; the ledger keeps their verdict.
+      }
+    }
+    this.pending.clear();
+  }
+
+  private overlay(r: EffectRecord): EffectRecord {
+    const u = this.pending.get(r.effectKey);
+    if (!u) return r;
+    return { ...r, status: 'confirmed', remoteId: u.remoteId ?? r.remoteId, remoteUrl: u.remoteUrl ?? r.remoteUrl, detail: u.detail ?? r.detail };
+  }
+}
+
+function toUnknown(u: EffectUpdate, reason: string): EffectUpdate {
+  return { status: 'unknown', remoteId: u.remoteId, remoteUrl: u.remoteUrl, detail: { reason, verified: u.detail ?? null } };
 }
 
 /** The one way an organ context is built, for foreground calls, background jobs and reconciliation. */

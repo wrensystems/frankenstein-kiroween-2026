@@ -56,7 +56,7 @@ See `ApiPaths` in `src/shared/contracts.ts`: session, habitat select/reset, turn
 ## Known limits
 
 - The fixture provider does not read free text; only explicit controls invoke organs.
-- No standing grants yet: every write needs its own approval. `requiredGrants` is declared but has no grant store.
+- No standing grants yet: every write needs its own approval. `requiredGrants` is descriptive (upstream scopes shown to the person); the executor does not check it (005).
 - Scoped reconciliation reads for `unknown` effects and the due-work tick are Campaign 005.
 - Live usage cost must be reported by the adapter; without it the reservation stays as an ambiguous charge. No settlement UI yet.
 - The live adapter uses raw `fetch`; the pinned official SDK replaces it at live qualification.

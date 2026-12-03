@@ -47,6 +47,13 @@ const approvals: FastifyPluginAsync = async (app) => {
 
   app.get(ApiPaths.inferenceGrants, async (req) => ({ grants: app.frank.store.listInferenceGrants(req.habitatId) }));
 
+  // The account-wide spending row (all habitats). shortcut: with a provider that names no account
+  // (the fixture) this shows the only seeded account, openai; take ?account when there are several.
+  app.get(ApiPaths.inferenceBudget, async (_req, reply) => {
+    const budget = app.frank.store.providerBudget(app.frank.provider.info.budgetAccount ?? 'openai');
+    return budget ?? reply.code(404).send({ error: 'not_found', message: 'No spending budget for this provider account.' });
+  });
+
   app.post(ApiPaths.inferenceGrants, async (req, reply) => {
     const parsed = InferenceGrantRequest.safeParse(req.body);
     if (!parsed.success) return reply.code(400).send({ error: 'invalid_request', issues: parsed.error.issues });

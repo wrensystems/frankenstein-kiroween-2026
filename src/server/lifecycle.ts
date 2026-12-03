@@ -1,4 +1,4 @@
-import type { HostContext, InferenceProvider, Outcome, Recall, RetrievalQuery } from '../shared/contracts';
+import type { HostContext, InferenceProvider, OrganResult, Outcome, Recall, RetrievalQuery } from '../shared/contracts';
 import { execute, type ExecutorDeps } from './executor';
 import type { Registry } from './registry';
 import type { Store } from './store';
@@ -12,7 +12,8 @@ export interface ServiceHost {
   now: () => Date;
   fetch: typeof fetch;
   log: { info(obj: object, msg?: string): void; warn(obj: object, msg?: string): void; error(obj: object, msg?: string): void };
-  execute(request: { capability: string; args: unknown }, host: HostContext, signal?: AbortSignal): Promise<Outcome>;
+  /** `persist` stores the result; it runs in the transaction that settles confirmed effects (see executor). */
+  execute(request: { capability: string; args: unknown }, host: HostContext, signal?: AbortSignal, persist?: (result: OrganResult) => void): Promise<Outcome>;
 }
 
 /**
@@ -56,7 +57,7 @@ export function loadRecall(store: Store, now: () => Date = () => new Date()): Re
 /** Start services in order; returns a stopper that stops them in reverse order. */
 export async function startServices(services: HostService[], host: Omit<ServiceHost, 'execute'> & { deps: ExecutorDeps }): Promise<() => Promise<void>> {
   const { deps, ...rest } = host;
-  const serviceHost: ServiceHost = { ...rest, execute: (request, h, signal) => execute(deps, request, h, signal) };
+  const serviceHost: ServiceHost = { ...rest, execute: (request, h, signal, persist) => execute(deps, request, h, signal, persist) };
   const started: HostService[] = [];
   for (const s of services) {
     await s.start(serviceHost);

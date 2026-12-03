@@ -140,6 +140,7 @@ describe('HTTP boundary, approvals and egress grants', () => {
     expect(store.listInferenceGrants(grant.habitatId)[0]).toMatchObject({ reservedUsd: 0, spentUsd: 0.01 });
     // The account's global budget row moved with the grant.
     expect(store.providerBudget('openai')).toMatchObject({ maxUsd: 10, reservedUsd: 0, spentUsd: 0.01 });
+    expect((await app.inject({ method: 'GET', url: '/api/inference/budget' })).json()).toMatchObject({ account: 'openai', maxUsd: 10, spentUsd: 0.01 });
     await app.close();
   });
 });

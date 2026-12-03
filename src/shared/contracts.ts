@@ -696,6 +696,12 @@ export interface OrganRegistration<A = unknown, C = unknown> {
   args: z.ZodType<A>;
   result: z.ZodType<C>;
   allowedTargets: string[];
+  /**
+   * DESCRIPTIVE ONLY: upstream scopes the service connection must carry (e.g.
+   * Todoist data:read_write), shown to the person. The executor does not check
+   * them: the adapter's connection() reports unlinked/expired when its scopes
+   * are missing, and in-app authority comes from approvals and egress grants.
+   */
   requiredGrants: string[];
   dataClasses: DataClass[];
   timeoutMs: number;
@@ -748,7 +754,17 @@ export type ToolDescription = z.infer<typeof ToolDescription>;
 /** What a provider may emit. Host-assigned call IDs keep provider IDs inside the adapter. */
 export const InferenceStep = z.discriminatedUnion('type', [
   z.object({ type: z.literal('text'), text: z.string() }),
-  z.object({ type: z.literal('tool_call'), capability: CapabilityName, args: z.unknown() }),
+  z.object({
+    type: z.literal('tool_call'),
+    capability: CapabilityName,
+    args: z.unknown(),
+    /**
+     * Adapter-private state to hand back with this call's result (e.g. OpenAI
+     * encrypted reasoning items with store:false). Held in memory for the turn
+     * only: never streamed, logged or stored.
+     */
+    providerState: z.unknown().optional(),
+  }),
   /** Reported usage for spend settlement. */
   z.object({
     type: z.literal('usage'),
@@ -800,7 +816,8 @@ export const InferenceItem = z.discriminatedUnion('type', [
   z.object({ type: z.literal('message'), role: z.enum(['person', 'creature']), text: z.string() }),
   /** A person-selected image. `url` is a data: URL or same-origin media URL resolved by the adapter. */
   z.object({ type: z.literal('image'), mediaId: Id, mime: z.string(), url: z.string() }),
-  z.object({ type: z.literal('tool_call'), callId: Id, capability: CapabilityName, args: z.unknown() }),
+  /** providerState: the step's adapter-private state, this turn only; never streamed, logged or stored. */
+  z.object({ type: z.literal('tool_call'), callId: Id, capability: CapabilityName, args: z.unknown(), providerState: z.unknown().optional() }),
   z.object({
     type: z.literal('tool_result'),
     callId: Id,
@@ -980,6 +997,7 @@ export const ApiPaths = {
   inferenceGrants: '/api/inference/grants', // GET -> { grants }; POST InferenceGrantRequest -> InferenceGrant
   media: '/api/media', // POST multipart (field "file") -> MediaUploadResponse
   mediaContent: '/api/media/:mediaId', // GET -> the bytes, same origin, habitat-scoped
+  inferenceBudget: '/api/inference/budget', // GET -> ProviderBudget (the provider account's global row)
   cancelTurn: '/api/turns/:turnId/cancel', // POST -> 202 { turnId } (stub until the live loop: 501)
   // Memory lane (src/server/memory/**, routes/memory.ts)
   recall: '/api/memory/recall', // POST RetrievalQuery -> RetrievalResult
