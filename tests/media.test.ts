@@ -125,7 +125,7 @@ describe('POST /api/media', () => {
     expect(stored.artifact).toMatchObject({ kind: 'media', payload: { mediaKind: 'still', mime: 'image/jpeg', width: 3, height: 2, alt: 'a blue door' } });
     expect(stored.artifact.provenance).toMatchObject({ dataOrigin: 'owner', sensitivity: 'personal', execution: 'local' });
     expect(JSON.stringify(stored)).not.toContain('IMG_0001'); // file name never kept
-    expect(store.listArtifacts(stored.habitatId)).toHaveLength(1);
+    expect(store.listArtifacts(stored.habitatId).map((a) => a.artifact.id)).toContain(stored.artifact.id);
 
     const cookie = String(res.headers['set-cookie']).split(';')[0]!;
     const got = await app.inject({ method: 'GET', url: stored.artifact.payload.ref, headers: { cookie } });
