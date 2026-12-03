@@ -1,0 +1,18 @@
+/* Structural only. Colours and type come from the shared custom properties. */
+.capture-panel { display: grid; gap: 0.75rem; }
+.capture-modes { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.capture-modes button[aria-pressed='true'] { outline: 2px solid var(--fk-accent, currentColor); outline-offset: 2px; text-decoration: underline; }
+.capture-section { display: grid; gap: 0.5rem; padding: 0.75rem; border: 1px solid var(--fk-muted, #888); border-radius: 0.25rem; }
+.capture-section h3 { margin: 0; font-size: 1rem; }
+.capture-hint { margin: 0; color: var(--fk-muted, inherit); }
+.capture-video, .capture-preview img { max-width: 100%; max-height: 22rem; background: #000; }
+.capture-video[hidden] { display: none; }
+.capture-preview { margin: 0; display: grid; gap: 0.5rem; }
+.capture-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.capture-level meter { width: 12rem; vertical-align: middle; }
+.capture-ptt { min-height: 3rem; padding: 0.5rem 1rem; touch-action: none; user-select: none; }
+.capture-ptt[aria-pressed='true'] { outline: 3px solid var(--fk-accent, currentColor); font-weight: 700; }
+.capture-status { margin: 0; min-height: 1.4em; }
+.artifact-media { margin: 0; display: grid; gap: 0.5rem; }
+.artifact-media img { max-width: 100%; max-height: 28rem; }
+.artifact-media-gone { margin: 0; }
