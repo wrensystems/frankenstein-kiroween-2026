@@ -1,0 +1,12 @@
+{
+  "source": "Open Trivia Database",
+  "request": "https://opentdb.com/api.php?amount=1",
+  "retrievedAt": "2026-12-03T21:01:46.726Z",
+  "httpStatus": 429,
+  "rights": "Open Trivia Database, CC BY-SA 4.0 (https://opentdb.com)",
+  "illustrative": "none; body unchanged. Recorded by sending two requests less than five seconds apart.",
+  "response": {
+    "response_code": 5,
+    "result": []
+  }
+}

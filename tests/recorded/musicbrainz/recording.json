@@ -1,0 +1,88 @@
+{
+  "source": "MusicBrainz web service 2",
+  "request": "https://musicbrainz.org/ws/2/recording?query=recording%3A%22Gymnop%C3%A9die%20no.%201%22%20AND%20artist%3A%22Satie%22&fmt=json&limit=3",
+  "retrievedAt": "2026-12-03T21:06:08.520Z",
+  "httpStatus": 200,
+  "rights": "MusicBrainz core data is CC0 (https://musicbrainz.org/doc/About/Data_License)",
+  "illustrative": "none; each hit trimmed to the fields the organ reads (id,score,title,length,first-release-date,artist-credit,releases), values unchanged",
+  "response": {
+    "created": "2026-12-03T21:03:32.268Z",
+    "count": 26,
+    "offset": 0,
+    "recordings": [
+      {
+        "id": "1ecff753-8396-49cd-8ee3-d0eeda570a2c",
+        "score": 100,
+        "title": "Gymnopedie No. 1",
+        "length": 195506,
+        "first-release-date": "2009-04-27",
+        "artist-credit": [
+          {
+            "name": "Erik Satie",
+            "artist": {
+              "id": "e1d521ea-5b97-4981-987c-ba988b2a87d7",
+              "name": "Erik Satie",
+              "disambiguation": "French composer"
+            }
+          }
+        ],
+        "releases": [
+          {
+            "id": "16f1c9ee-2ee7-4f86-86a2-cefa4af38ad7",
+            "title": "Classical Chillout",
+            "date": "2009-04-27",
+            "country": "GB",
+            "status": "Official"
+          }
+        ]
+      },
+      {
+        "id": "45518b1d-c05f-4c9c-ad3f-f848db8d0710",
+        "score": 100,
+        "title": "Gymnopédie no. 1",
+        "length": 209013,
+        "artist-credit": [
+          {
+            "name": "Erik Satie",
+            "artist": {
+              "id": "e1d521ea-5b97-4981-987c-ba988b2a87d7",
+              "name": "Erik Satie",
+              "disambiguation": "French composer"
+            }
+          }
+        ],
+        "releases": [
+          {
+            "id": "07f90e72-96ca-47bc-bd02-f65dcfb92ca1",
+            "title": "Bar Classics Deluxe",
+            "status": "Official"
+          }
+        ]
+      },
+      {
+        "id": "7d85b6f5-29ff-4dc7-9523-5dd08bcb1be6",
+        "score": 100,
+        "title": "Gymnopédie No. 1",
+        "length": 189693,
+        "first-release-date": "2003-10-28",
+        "artist-credit": [
+          {
+            "name": "Erik Satie",
+            "artist": {
+              "id": "e1d521ea-5b97-4981-987c-ba988b2a87d7",
+              "name": "Erik Satie",
+              "disambiguation": "French composer"
+            }
+          }
+        ],
+        "releases": [
+          {
+            "id": "8732c0e3-1525-4452-978f-11e5cd0ea117",
+            "title": "No Stress Piano",
+            "status": "Official"
+          }
+        ]
+      }
+    ]
+  }
+}

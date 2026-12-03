@@ -1,0 +1,33 @@
+{
+  "source": "Open Trivia Database",
+  "request": "https://opentdb.com/api.php?amount=2&type=boolean",
+  "retrievedAt": "2026-12-03T21:01:35.081Z",
+  "httpStatus": 200,
+  "rights": "Open Trivia Database, CC BY-SA 4.0 (https://opentdb.com)",
+  "illustrative": "none; body unchanged",
+  "response": {
+    "response_code": 0,
+    "results": [
+      {
+        "type": "boolean",
+        "difficulty": "medium",
+        "category": "Entertainment: Video Games",
+        "question": "In Half-Life 2, if you play the zombies&#039; speech in reverse, they actually speak coherent English.",
+        "correct_answer": "True",
+        "incorrect_answers": [
+          "False"
+        ]
+      },
+      {
+        "type": "boolean",
+        "difficulty": "hard",
+        "category": "Science: Gadgets",
+        "question": "During the  early parts of the Vietnam War the M16 had a record for having bad reliability",
+        "correct_answer": "True",
+        "incorrect_answers": [
+          "False"
+        ]
+      }
+    ]
+  }
+}

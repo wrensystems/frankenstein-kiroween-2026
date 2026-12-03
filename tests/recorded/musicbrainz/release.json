@@ -1,0 +1,75 @@
+{
+  "source": "MusicBrainz web service 2",
+  "request": "https://musicbrainz.org/ws/2/release?query=release%3A%22Kind%20of%20Blue%22%20AND%20artist%3A%22Miles%20Davis%22&fmt=json&limit=3",
+  "retrievedAt": "2026-12-03T21:06:16.513Z",
+  "httpStatus": 200,
+  "rights": "MusicBrainz core data is CC0 (https://musicbrainz.org/doc/About/Data_License)",
+  "illustrative": "none; each hit trimmed to the fields the organ reads (id,score,title,date,country,status,barcode,track-count,artist-credit), values unchanged",
+  "response": {
+    "created": "2026-12-03T21:03:40.345Z",
+    "count": 141,
+    "offset": 0,
+    "releases": [
+      {
+        "id": "e32a3f0b-1c19-3170-bb1c-650893774744",
+        "score": 100,
+        "title": "Kind of Blue",
+        "date": "1987",
+        "country": "US",
+        "status": "Official",
+        "barcode": "074644057928",
+        "track-count": 5,
+        "artist-credit": [
+          {
+            "name": "Miles Davis",
+            "artist": {
+              "id": "561d854a-6a28-4aa7-8c99-323e6ce46c2a",
+              "name": "Miles Davis",
+              "disambiguation": "jazz trumpeter, bandleader, songwriter"
+            }
+          }
+        ]
+      },
+      {
+        "id": "e8324f18-31cd-4a2f-877b-08affdccfff1",
+        "score": 100,
+        "title": "Kind of Blue",
+        "date": "2004",
+        "country": "US",
+        "status": "Official",
+        "barcode": "827969088722",
+        "track-count": 19,
+        "artist-credit": [
+          {
+            "name": "Miles Davis",
+            "artist": {
+              "id": "561d854a-6a28-4aa7-8c99-323e6ce46c2a",
+              "name": "Miles Davis",
+              "disambiguation": "jazz trumpeter, bandleader, songwriter"
+            }
+          }
+        ]
+      },
+      {
+        "id": "a9bd6e04-c2b6-4d70-8043-eb3c115d2d57",
+        "score": 100,
+        "title": "Kind of Blue",
+        "date": "1997",
+        "country": "CA",
+        "status": "Official",
+        "barcode": "77749942862102",
+        "track-count": 6,
+        "artist-credit": [
+          {
+            "name": "Miles Davis",
+            "artist": {
+              "id": "561d854a-6a28-4aa7-8c99-323e6ce46c2a",
+              "name": "Miles Davis",
+              "disambiguation": "jazz trumpeter, bandleader, songwriter"
+            }
+          }
+        ]
+      }
+    ]
+  }
+}
