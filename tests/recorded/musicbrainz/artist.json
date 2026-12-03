@@ -1,0 +1,38 @@
+{
+  "source": "MusicBrainz web service 2",
+  "request": "https://musicbrainz.org/ws/2/artist?query=artist%3A%22Nina%20Simone%22&fmt=json&limit=3",
+  "retrievedAt": "2026-12-03T21:06:24.499Z",
+  "httpStatus": 200,
+  "rights": "MusicBrainz core data is CC0 (https://musicbrainz.org/doc/About/Data_License)",
+  "illustrative": "none; each hit trimmed to the fields the organ reads (id,name,sort-name,type,country,life-span,score), values unchanged",
+  "response": {
+    "created": "2026-12-03T21:03:42.009Z",
+    "count": 2,
+    "offset": 0,
+    "artists": [
+      {
+        "id": "2944824d-4c26-476f-a981-be849081942f",
+        "name": "Nina Simone",
+        "sort-name": "Simone, Nina",
+        "type": "Person",
+        "country": "US",
+        "life-span": {
+          "begin": "1933-02-21",
+          "end": "2003-04-21",
+          "ended": true
+        },
+        "score": 100
+      },
+      {
+        "id": "193fd609-ae95-4e6b-983f-221dc3c52655",
+        "name": "Nina Simone & Her Trio",
+        "sort-name": "Simone, Nina & Trio, Her",
+        "type": "Group",
+        "life-span": {
+          "ended": null
+        },
+        "score": 54
+      }
+    ]
+  }
+}

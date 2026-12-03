@@ -1,0 +1,49 @@
+{
+  "source": "Open Trivia Database",
+  "request": "https://opentdb.com/api.php?amount=3&category=25&difficulty=medium&type=multiple",
+  "retrievedAt": "2026-12-03T21:01:29.358Z",
+  "httpStatus": 200,
+  "rights": "Open Trivia Database, CC BY-SA 4.0 (https://opentdb.com)",
+  "illustrative": "none; body unchanged",
+  "response": {
+    "response_code": 0,
+    "results": [
+      {
+        "type": "multiple",
+        "difficulty": "medium",
+        "category": "Art",
+        "question": "Which one of these colors are not featured in Mondrian&#039;s Broadway Boogie-Woogie?",
+        "correct_answer": "Green",
+        "incorrect_answers": [
+          "Blue",
+          "Yellow",
+          "Red"
+        ]
+      },
+      {
+        "type": "multiple",
+        "difficulty": "medium",
+        "category": "Art",
+        "question": "In &quot;Last Supper&quot; by Leonardo Da Vinci, what two colors were the robes worn by Jesus?",
+        "correct_answer": "Red and Blue",
+        "incorrect_answers": [
+          "Red and White",
+          "Red and Yellow",
+          "Red and Black"
+        ]
+      },
+      {
+        "type": "multiple",
+        "difficulty": "medium",
+        "category": "Art",
+        "question": "Who painted the epic mural Guernica?",
+        "correct_answer": "Pablo Picasso",
+        "incorrect_answers": [
+          "Francisco Goya",
+          "Leonardo da Vinci",
+          "Henri Matisse"
+        ]
+      }
+    ]
+  }
+}

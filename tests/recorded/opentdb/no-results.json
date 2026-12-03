@@ -1,0 +1,12 @@
+{
+  "source": "Open Trivia Database",
+  "request": "https://opentdb.com/api.php?amount=50&category=13&difficulty=hard&type=boolean",
+  "retrievedAt": "2026-12-03T21:01:40.833Z",
+  "httpStatus": 200,
+  "rights": "Open Trivia Database, CC BY-SA 4.0 (https://opentdb.com)",
+  "illustrative": "none; body unchanged",
+  "response": {
+    "response_code": 1,
+    "results": []
+  }
+}
