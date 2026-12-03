@@ -1,0 +1,13 @@
+{
+  "version": "v1",
+  "hooks": [
+    {
+      "name": "organ-contract-tests",
+      "description": "Run the offline organ contract tests when the shared contract or an organ changes. No model call.",
+      "trigger": "PostFileSave",
+      "matcher": "(src[\\\\/]shared[\\\\/]contracts\\.ts|src[\\\\/]server[\\\\/]organs[\\\\/])",
+      "action": { "type": "command", "command": "pnpm -s vitest run tests/organs.test.ts" },
+      "timeout": 120
+    }
+  ]
+}

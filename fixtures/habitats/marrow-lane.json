@@ -1,0 +1,38 @@
+{
+  "id": "hab_marrow_lane",
+  "name": "Ida Marrow (fictional)",
+  "dataOrigin": "fictional",
+  "city": "Chicago",
+  "zone": "America/Chicago",
+  "description": "A synthetic habitat for an invented night baker in a public city. Every record here is fictional.",
+  "history": [
+    {
+      "key": "ida-journal-2026-11-04",
+      "at": "2026-11-04T07:40:00.000-06:00",
+      "kind": "text",
+      "title": "Journal: after the night shift",
+      "payload": { "format": "plain", "body": "Walked home along the river at dawn. The bridge lamps were still on and looked like paper lanterns. I used to want to make stage sets; I still sketch doorways on flour sacks." }
+    },
+    {
+      "key": "ida-dream-2026-11-09",
+      "at": "2026-11-09T06:15:00.000-06:00",
+      "kind": "dream",
+      "title": "Dream: the lantern shop",
+      "payload": { "dreamedOn": "2026-11-09", "text": "A shop full of lanterns, each one lit by a different colour of bread crust. A blue door at the back would not open.", "motifs": ["lantern", "blue door", "bread"], "interpretation": { "author": "person", "text": "I think the door is the stage-set work I never tried." } }
+    },
+    {
+      "key": "ida-interest-2026-11-18",
+      "at": "2026-11-18T21:05:00.000-06:00",
+      "kind": "text",
+      "title": "Correction: not stars any more",
+      "payload": { "format": "plain", "body": "I told you I was into stargazing. That was last winter. These days it is owls: there is one on the bakery roof most nights." }
+    },
+    {
+      "key": "ida-promise-2026-11-20",
+      "at": "2026-11-20T08:00:00.000-06:00",
+      "kind": "task",
+      "title": "Promise: fix Theo's mantel clock",
+      "payload": { "content": "Take Theo's mantel clock to the repair shop on Halsted", "due": { "date": "2026-12-12", "zone": "America/Chicago" }, "status": "proposed" }
+    }
+  ]
+}

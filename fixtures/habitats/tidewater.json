@@ -1,0 +1,45 @@
+{
+  "id": "hab_tidewater",
+  "name": "Tomas Vell (fictional)",
+  "dataOrigin": "fictional",
+  "city": "Halifax",
+  "zone": "America/Halifax",
+  "description": "A synthetic habitat for an invented retired ferry mechanic in a public city. Every record here is fictional.",
+  "history": [
+    {
+      "key": "tomas-journal-2026-10-28",
+      "at": "2026-10-28T18:30:00.000-03:00",
+      "kind": "text",
+      "title": "Journal: fog on the harbour",
+      "payload": { "format": "plain", "body": "Fog came in so thick the ferry horn sounded like it was inside the kitchen. Forty years of engines and I still want to paint the water instead of fixing what floats on it." }
+    },
+    {
+      "key": "tomas-listening-2026-11-02",
+      "at": "2026-11-02T20:10:00.000-03:00",
+      "kind": "text",
+      "title": "Listening: Sunday evening",
+      "payload": { "format": "plain", "body": "Played the old shanty records again, then a harbour bell recording my daughter sent. Uncertain: I might be mixing up which record had the fiddle." }
+    },
+    {
+      "key": "tomas-dream-2026-11-15",
+      "at": "2026-11-15T05:50:00.000-03:00",
+      "kind": "dream",
+      "title": "Dream: moths in the engine room",
+      "payload": { "dreamedOn": "2026-11-15", "text": "The engine room was full of pale moths, and every gauge needle pointed at the moon.", "motifs": ["moth", "engine", "moon"] }
+    },
+    {
+      "key": "tomas-interest-2026-11-21",
+      "at": "2026-11-21T10:00:00.000-03:00",
+      "kind": "text",
+      "title": "Withdrawn: the model trains",
+      "payload": { "format": "plain", "body": "Forget what I said about building model trains. Sold the set. It is moths now; I keep a sheet and a lamp on the porch." }
+    },
+    {
+      "key": "tomas-promise-2026-11-25",
+      "at": "2026-11-25T09:00:00.000-03:00",
+      "kind": "task",
+      "title": "Promise: send Ana the harbour sketch",
+      "payload": { "content": "Finish the harbour-fog sketch and mail it to Ana", "due": { "date": "2026-12-20", "zone": "America/Halifax" }, "status": "proposed" }
+    }
+  ]
+}
