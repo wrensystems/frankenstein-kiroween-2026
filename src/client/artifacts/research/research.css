@@ -1,0 +1,52 @@
+/* Research: a worksheet. Findings are numbered; each carries its sources beneath it. */
+.research-sheet__title {
+  font-family: var(--font-display);
+  font-weight: var(--weight-display);
+}
+.research__status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+.research__label {
+  margin-right: var(--space-2);
+  font-size: var(--text-xs);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+.research__summary {
+  max-width: var(--measure);
+}
+.research__findings {
+  display: grid;
+  gap: var(--space-4);
+  margin: 0;
+  padding-left: var(--space-5);
+}
+.research__findings > li {
+  display: grid;
+  gap: var(--space-2);
+  padding-left: var(--space-2);
+}
+.research__findings p {
+  max-width: var(--measure);
+}
+.research__cites {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-4);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+}
+.research__cites li::before {
+  content: '\2197\00a0';
+  color: var(--accent-text);
+}
+.research__id {
+  overflow-wrap: anywhere;
+}

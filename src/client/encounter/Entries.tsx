@@ -1,4 +1,7 @@
+import { useEffect, useRef } from 'react';
 import { Meta } from '../components/Meta';
+import { WhyPanel } from '../cognition/WhyPanel';
+import { ReceiptNote } from './Outcomes';
 import { EXECUTION, clock } from '../components/format';
 import type { Execution } from '../../shared/contracts';
 import type { Entry } from './state';
@@ -6,10 +9,14 @@ import type { Entry } from './state';
 type StepEntry = Extract<Entry, { kind: 'step' }>;
 
 /** A creature line is dialogue (Atkinson). Aside remarks use .marginalia elsewhere. */
-export function CreatureLine({ text }: { text: string }) {
+export function CreatureLine({ text, streaming, explainable = true }: { text: string; streaming?: boolean; explainable?: boolean }) {
   return (
-    <div className="line line--creature">
-      <p>{text}</p>
+    <div className="line line--creature" aria-busy={streaming || undefined}>
+      <p>
+        {text}
+        {streaming ? <span className="line__caret" aria-hidden="true" /> : null}
+      </p>
+      {streaming || !explainable ? null : <WhyPanel text={text} />}
     </div>
   );
 }
@@ -59,8 +66,15 @@ export function ApprovalCard({
   const payload = record.payload && typeof record.payload === 'object' ? Object.entries(record.payload as Record<string, unknown>) : [];
   const verb = record.effect === 'delegate' ? 'hand this to' : 'write this to';
   const open = status === 'pending' || status === 'working' || status === 'failed';
+  const root = useRef<HTMLElement>(null);
+  const wasOpen = useRef(open);
+  // The buttons leave when answered; keep focus on the card so a keyboard user is not dropped at the top.
+  useEffect(() => {
+    if (wasOpen.current && !open) root.current?.focus();
+    wasOpen.current = open;
+  }, [open]);
   return (
-    <section className="approval" aria-label={`Approval: ${title}`}>
+    <section className="approval" ref={root} tabIndex={-1} aria-label={`Approval: ${title}`}>
       <p className="approval__head">
         <span className="chip" data-status={status === 'approved' ? 'done' : status === 'declined' ? 'declined' : status === 'failed' ? 'failed' : 'waiting'}>
           {status === 'approved' ? 'Approved' : status === 'declined' ? 'Declined' : status === 'failed' ? 'Failed' : 'Needs your OK'}
@@ -68,7 +82,7 @@ export function ApprovalCard({
         <strong>{title}</strong>
       </p>
       <p className="approval__what">
-        I would {verb} <code>{record.target}</code>. Nothing has been sent yet.
+        I would {verb} <code>{record.target}</code>.{open ? ' Nothing has been sent yet.' : ''}
       </p>
       {destination && destination.mode !== 'local' ? (
         <p className="approval__where">
@@ -110,6 +124,17 @@ export function ApprovalCard({
           </div>
         </>
       ) : null}
+      {entry.receipt ? (
+        <ReceiptNote receipt={entry.receipt} title={title} />
+      ) : status === 'approved' ? (
+        <p role="status" className="marginalia">
+          Approved. I will show here what actually happened once I can read it back.
+        </p>
+      ) : status === 'declined' ? (
+        <p role="status" className="marginalia">
+          Not now. Nothing was sent.
+        </p>
+      ) : null}
     </section>
   );
 }
@@ -142,6 +167,21 @@ export function Step({
         <button type="button" className="btn btn--ghost" onClick={onStop}>
           Stop looking
         </button>
+      </div>
+    );
+  }
+  if (step.status === 'stopped') {
+    return (
+      <div className="step" data-status="stopped">
+        <span className="chip" data-status="declined">
+          Stopped
+        </span>
+        <p className="marginalia">{title} did not finish.</p>
+        {step.retry ? (
+          <button type="button" className="btn btn--ghost" onClick={onRetry} disabled={busy}>
+            Try again
+          </button>
+        ) : null}
       </div>
     );
   }

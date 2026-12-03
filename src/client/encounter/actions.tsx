@@ -24,7 +24,7 @@ export interface Origin {
   capability?: string;
   args?: unknown;
   /** Where it came from: this turn, the shelf, or the person. */
-  origin?: 'turn' | 'shelf' | 'person';
+  origin?: 'turn' | 'shelf' | 'person' | 'work';
 }
 
 export const OriginContext = createContext<Origin>({});

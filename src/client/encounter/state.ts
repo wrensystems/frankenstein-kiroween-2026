@@ -5,20 +5,28 @@ import type {
   Failure,
   Provenance,
   ProviderInfo,
+  Receipt,
   StoredArtifact,
   TurnEvent,
   TurnRequest,
+  WorkUpdate,
 } from '../../shared/contracts';
 
 /** What the creature is doing. Mirrors the Creature component's states. */
 export type Phase = 'idle' | 'listening' | 'thinking' | 'waiting' | 'speaking';
 
-export type StepStatus = 'running' | 'done' | 'failed';
+/** stopped: the turn ended (stopped, dropped or failed) before this step reported back. */
+export type StepStatus = 'running' | 'done' | 'failed' | 'stopped';
 
 export type Entry =
   | { id: string; kind: 'person'; text: string }
-  | { id: string; kind: 'creature'; text: string }
+  /** `streaming`: words are still arriving; the final `text` event replaces them. */
+  | { id: string; kind: 'creature'; text: string; streaming?: boolean }
   | { id: string; kind: 'notice'; text: string }
+  /** A verified outcome of a write, when it is not attached to the card or artifact it changed. */
+  | { id: string; kind: 'receipt'; callId?: string; receipt: Receipt }
+  /** Background work. Pending work is folded; `returned` marks the line that brings a finished job back to the end. */
+  | { id: string; kind: 'work'; job: WorkUpdate; returned?: boolean }
   | {
       id: string;
       kind: 'step';
@@ -39,6 +47,12 @@ export type Entry =
       request: TurnRequest;
       status: 'pending' | 'working' | 'approved' | 'declined' | 'failed';
       error?: string;
+      /** Set when the creature proposed it mid-turn. The tool call it belongs to. */
+      callId?: string;
+      /** True while the turn that proposed it is still open and waiting for the answer. */
+      live?: boolean;
+      /** What actually happened, read back after the write. Sits on the card it belongs to. */
+      receipt?: Receipt;
     }
   | {
       id: string;
@@ -48,8 +62,8 @@ export type Entry =
       callId?: string;
       capability?: string;
       args?: unknown;
-      /** Brought back from the shelf or sent by the person, not produced by this turn. */
-      origin: 'turn' | 'shelf' | 'person';
+      /** Brought back from the shelf, sent by the person or finished in the background, not produced by this turn. */
+      origin: 'turn' | 'shelf' | 'person' | 'work';
     };
 
 export interface EncounterState {
@@ -65,6 +79,16 @@ export interface EncounterState {
   /** In-flight bookkeeping for the current turn. */
   calls: Record<string, { capability: string; args: unknown }>;
   request?: TurnRequest;
+  /** The running turn, so Stop can ask the server to cancel it. */
+  turnId?: string;
+  /** Stop was pressed and the server has been asked; the stream has not ended yet. */
+  stopping: boolean;
+  /** The creature entry whose words are still arriving. */
+  streamId?: string;
+  /** Last known state of each background job. */
+  jobs: Record<string, WorkUpdate>;
+  /** Jobs that finished since last looked at; the screen fetches what they produced. */
+  returnedJobs: string[];
   seq: number;
 }
 
@@ -76,8 +100,14 @@ export const initialState: EncounterState = {
   observed: {},
   announcement: '',
   calls: {},
+  stopping: false,
+  jobs: {},
+  returnedJobs: [],
   seq: 0,
 };
+
+const FINISHED = new Set(['succeeded', 'failed', 'cancelled']);
+export const isFinished = (job: Pick<WorkUpdate, 'status'>) => FINISHED.has(job.status);
 
 export type Action =
   | { type: 'history'; history: EncounterHistory }
@@ -92,6 +122,12 @@ export type Action =
   | { type: 'notice'; text: string }
   | { type: 'approval'; record: ApprovalRecord; request: TurnRequest }
   | { type: 'approvalState'; id: string; status: 'pending' | 'working' | 'approved' | 'declined' | 'failed'; error?: string }
+  | { type: 'stopping' }
+  /** Background jobs seen by polling. A job first seen already finished is old news and adds no line. */
+  | { type: 'jobs'; jobs: WorkUpdate[] }
+  | { type: 'workArtifact'; stored: StoredArtifact }
+  /** The creature speaks first: its own words enter the conversation (an accepted invitation). */
+  | { type: 'said'; text: string }
   | { type: 'settle' };
 
 /** First string-valued argument of a call: the "search" a person can change. */
@@ -112,6 +148,54 @@ function push(state: EncounterState, make: (id: string) => Entry, patch: Partial
 
 function count(n: number, noun: string): string {
   return `${n} ${noun}${n === 1 ? '' : 's'}`;
+}
+
+/** The words that arrived stay; they are simply no longer arriving. */
+function closeStream(state: EncounterState): EncounterState {
+  if (!state.streamId) return state;
+  return {
+    ...state,
+    streamId: undefined,
+    entries: state.entries.map((e) => (e.id === state.streamId && e.kind === 'creature' ? { ...e, streaming: false } : e)),
+  };
+}
+
+/** A turn is over (done, stopped or failed): nothing is arriving, nothing is stopping. */
+const settled = (state: EncounterState): EncounterState => {
+  const s = closeStream(state);
+  const loose = s.entries.some((e) => (e.kind === 'approval' && e.live) || (e.kind === 'step' && e.status === 'running'));
+  return {
+    ...s,
+    stopping: false,
+    turnId: undefined,
+    // Nothing is still running or waiting on a turn that has ended.
+    entries: loose
+      ? s.entries.map((e) =>
+          e.kind === 'approval' && e.live ? { ...e, live: false } : e.kind === 'step' && e.status === 'running' ? { ...e, status: 'stopped' as const } : e,
+        )
+      : s.entries,
+  };
+};
+
+/**
+ * One background job as last reported. Pending work keeps one folded line in the
+ * conversation; when it finishes that line is updated in place and, if the
+ * conversation has moved on, a line is added at the end so the result comes back
+ * to where the person is. `fromPoll`: a job first seen already finished is old news.
+ */
+function applyJob(state: EncounterState, job: WorkUpdate, fromPoll: boolean): EncounterState {
+  const before = state.jobs[job.jobId];
+  const jobs = { ...state.jobs, [job.jobId]: job };
+  const at = state.entries.findIndex((e) => e.kind === 'work' && !e.returned && e.job.jobId === job.jobId);
+  if (at < 0) {
+    if (fromPoll && !before && isFinished(job)) return { ...state, jobs };
+    return push(state, (id) => ({ id, kind: 'work', job }), { jobs, announcement: isFinished(job) ? job.note : `Working in the background: ${job.note}` });
+  }
+  const entries = state.entries.map((e, i) => (i === at && e.kind === 'work' ? { ...e, job } : e));
+  const justFinished = !!before && !isFinished(before) && isFinished(job);
+  if (!justFinished) return { ...state, jobs, entries };
+  const next: EncounterState = { ...state, jobs, entries, returnedJobs: [...state.returnedJobs, job.jobId], announcement: job.note };
+  return at === entries.length - 1 ? next : push(next, (id) => ({ id, kind: 'work', job, returned: true }));
 }
 
 export function reduce(state: EncounterState, action: Action): EncounterState {
@@ -166,7 +250,16 @@ export function reduce(state: EncounterState, action: Action): EncounterState {
       return { ...state, loaded: true };
 
     case 'sent': {
-      let s: EncounterState = { ...state, busy: true, phase: 'thinking', request: action.turn, calls: {}, announcement: '' };
+      let s: EncounterState = {
+        ...closeStream(state),
+        busy: true,
+        phase: 'thinking',
+        request: action.turn,
+        calls: {},
+        announcement: '',
+        stopping: false,
+        turnId: undefined,
+      };
       for (const stored of action.attachments) {
         s = push(s, (id) => ({ id, kind: 'artifact', stored, origin: 'person' }));
       }
@@ -178,11 +271,72 @@ export function reduce(state: EncounterState, action: Action): EncounterState {
       const ev = action.event;
       switch (ev.type) {
         case 'turn.accepted':
-          return { ...state, phase: 'thinking' };
+          return { ...state, phase: 'thinking', turnId: ev.turnId };
         case 'inference':
           return { ...state, provider: ev.provider, phase: 'thinking' };
-        case 'text':
-          return push(state, (id) => ({ id, kind: 'creature', text: ev.text }), { phase: 'speaking' });
+        case 'text.delta': {
+          const open = state.streamId && state.entries.some((e) => e.id === state.streamId);
+          if (open) {
+            return {
+              ...state,
+              phase: 'speaking',
+              entries: state.entries.map((e) => (e.id === state.streamId && e.kind === 'creature' ? { ...e, text: e.text + ev.delta } : e)),
+            };
+          }
+          const [id] = next(state);
+          return push(state, (eid) => ({ id: eid, kind: 'creature', text: ev.delta, streaming: true }), { phase: 'speaking', streamId: id });
+        }
+        case 'text': {
+          // The whole message replaces the words that were arriving; it is what is stored and replayed.
+          const open = state.streamId && state.entries.some((e) => e.id === state.streamId);
+          const spoken = { phase: 'speaking' as const, announcement: ev.text.length > 240 ? `${ev.text.slice(0, 240)}\u2026` : ev.text };
+          if (open) {
+            return {
+              ...state,
+              ...spoken,
+              streamId: undefined,
+              entries: state.entries.map((e) => (e.id === state.streamId && e.kind === 'creature' ? { ...e, text: ev.text, streaming: false } : e)),
+            };
+          }
+          return push(state, (id) => ({ id, kind: 'creature', text: ev.text }), spoken);
+        }
+        case 'approval.required': {
+          if (state.entries.some((e) => e.kind === 'approval' && e.record.id === ev.approval.id)) return state;
+          const record = ev.approval;
+          // Approving runs this same request as an explicit control, which the server matches to the approval.
+          const request: TurnRequest = {
+            text: `Go ahead: ${record.capability}`,
+            evidenceIds: [],
+            invoke: { capability: record.capability, args: record.payload },
+          };
+          return push(
+            state,
+            (id) => ({ id, kind: 'approval', callId: ev.callId, record, request, status: 'pending', live: state.busy }),
+            { phase: 'waiting', announcement: 'Waiting for your approval. Nothing has been sent.' },
+          );
+        }
+        case 'receipt': {
+          const held = state.entries.some((e) => e.kind === 'approval' && !!ev.callId && e.callId === ev.callId);
+          const said = `${ev.receipt.verb}: ${ev.receipt.status === 'confirmed' ? 'confirmed by reading it back' : 'not confirmed yet'}.`;
+          if (held) {
+            return {
+              ...state,
+              announcement: said,
+              entries: state.entries.map((e) =>
+                e.kind === 'approval' && e.callId === ev.callId ? { ...e, receipt: ev.receipt, status: e.status === 'declined' ? e.status : 'approved' } : e,
+              ),
+            };
+          }
+          return push(state, (id) => ({ id, kind: 'receipt', callId: ev.callId, receipt: ev.receipt }), { announcement: said });
+        }
+        case 'work':
+          return applyJob(state, ev.work, false);
+        case 'turn.cancelled':
+          return push(settled(state), (id) => ({ id, kind: 'notice', text: 'Stopped. Your draft is kept.' }), {
+            busy: false,
+            phase: 'idle',
+            announcement: 'Stopped.',
+          });
         case 'tool.proposed':
           return {
             ...state,
@@ -225,19 +379,33 @@ export function reduce(state: EncounterState, action: Action): EncounterState {
         }
         case 'turn.completed': {
           const n = state.entries.filter((e) => e.kind === 'artifact' && e.origin === 'turn').length;
-          return { ...state, busy: false, phase: state.phase === 'speaking' ? 'speaking' : 'idle', announcement: n ? `${count(n, 'thing')} on the table.` : state.announcement };
+          return { ...settled(state), busy: false, phase: state.phase === 'speaking' ? 'speaking' : 'idle', announcement: n ? `${count(n, 'thing')} on the table.` : state.announcement };
         }
         case 'turn.failed':
-          return push(state, (id) => ({ id, kind: 'notice', text: ev.message }), { busy: false, phase: 'idle', announcement: ev.message });
+          return push(settled(state), (id) => ({ id, kind: 'notice', text: `${ev.message} Your draft is kept.` }), { busy: false, phase: 'idle', announcement: ev.message });
       }
       return state;
     }
 
     case 'aborted':
-      return push(state, (id) => ({ id, kind: 'notice', text: 'Stopped. Your draft is kept.' }), { busy: false, phase: 'idle' });
+      return push(settled(state), (id) => ({ id, kind: 'notice', text: 'Stopped. Your draft is kept.' }), { busy: false, phase: 'idle', announcement: 'Stopped.' });
 
     case 'error':
-      return push(state, (id) => ({ id, kind: 'notice', text: `${action.message} Your draft is kept.` }), { busy: false, phase: 'idle', announcement: action.message });
+      return push(settled(state), (id) => ({ id, kind: 'notice', text: `${action.message} Your draft is kept.` }), { busy: false, phase: 'idle', announcement: action.message });
+
+    case 'stopping':
+      return state.busy ? { ...state, stopping: true, announcement: 'Stopping.' } : state;
+
+    case 'jobs':
+      return action.jobs.reduce((s, job) => applyJob(s, job, true), state);
+
+    case 'said':
+      return push(state, (id) => ({ id, kind: 'creature', text: action.text }), { announcement: action.text });
+
+    case 'workArtifact':
+      return push(state, (id) => ({ id, kind: 'artifact', stored: action.stored, origin: 'work' }), {
+        announcement: `${action.stored.artifact.title} came back.`,
+      });
 
     case 'reopen':
       return push(state, (id) => ({ id, kind: 'artifact', stored: action.stored, origin: 'shelf' }), {
@@ -266,7 +434,7 @@ export function reduce(state: EncounterState, action: Action): EncounterState {
       };
 
     case 'ended':
-      return state.busy ? { ...state, busy: false, phase: state.phase === 'speaking' ? 'speaking' : 'idle' } : state;
+      return state.busy || state.streamId ? { ...settled(state), busy: false, phase: state.phase === 'speaking' ? 'speaking' : 'idle' } : state;
 
     case 'settle':
       return state.phase === 'speaking' ? { ...state, phase: 'idle' } : state;
@@ -282,9 +450,14 @@ export function posture(state: EncounterState, typing: boolean): Phase {
 export type SpreadItem = Extract<Entry, { kind: 'artifact' }>;
 export type Block =
   | { kind: 'entry'; entry: Exclude<Entry, { kind: 'artifact' }> }
-  | { kind: 'spread'; key: string; items: SpreadItem[] };
+  /** `receipts`: verified outcomes of the call that made these items, shown beside them. */
+  | { kind: 'spread'; key: string; items: SpreadItem[]; receipts: Receipt[] };
 
-/** Consecutive artifacts from the same call are one spread; each other entry stands alone. */
+/**
+ * Consecutive artifacts from the same call are one spread; each other entry stands alone.
+ * A receipt joins the spread of its own call (before or after it arrives), so the outcome
+ * sits beside the thing it changed.
+ */
 export function toBlocks(entries: Entry[]): Block[] {
   const blocks: Block[] = [];
   for (const entry of entries) {
@@ -296,8 +469,26 @@ export function toBlocks(entries: Entry[]): Block[] {
     if (last?.kind === 'spread' && entry.origin === 'turn' && entry.callId && last.items[0]?.callId === entry.callId && last.items[0].origin === 'turn') {
       last.items.push(entry);
     } else {
-      blocks.push({ kind: 'spread', key: entry.id, items: [entry] });
+      blocks.push({ kind: 'spread', key: entry.id, items: [entry], receipts: [] });
     }
   }
-  return blocks;
+  return blocks.filter((b) => {
+    if (b.kind !== 'entry' || b.entry.kind !== 'receipt' || !b.entry.callId) return true;
+    const callId = b.entry.callId;
+    const home = blocks.find((o): o is Extract<Block, { kind: 'spread' }> => o.kind === 'spread' && o.items[0]?.callId === callId);
+    if (!home) return true;
+    home.receipts.push((b.entry as Extract<Entry, { kind: 'receipt' }>).receipt);
+    return false;
+  });
+}
+
+/** What the creature is doing right now, in words: a faculty in use, thinking, or waiting for the person. */
+export function doingLine(state: EncounterState, titleOf: (capability: string) => string): string | undefined {
+  const running = [...state.entries].reverse().find((e) => e.kind === 'step' && e.status === 'running');
+  if (state.stopping) return 'Stopping\u2026';
+  if (running && running.kind === 'step') return `Using ${titleOf(running.capability)}`;
+  if (state.entries.some((e) => e.kind === 'approval' && (e.status === 'pending' || e.status === 'working'))) return 'Waiting for your answer';
+  if (state.busy && state.phase === 'speaking') return 'Speaking';
+  if (state.busy) return 'Thinking it over';
+  return undefined;
 }

@@ -1,0 +1,243 @@
+/*
+ * Things the creature holds, asks and reports: remembered details, its own questions,
+ * outcomes and background work. Same table, same materials: paper, a stitched edge,
+ * copper only where something needs the person. Status never rests on colour alone.
+ */
+
+/* ---------- Words still arriving ---------- */
+
+.line__caret {
+  display: inline-block;
+  width: 0.14em;
+  height: 1em;
+  margin-left: 0.15em;
+  vertical-align: text-bottom;
+  background: var(--accent);
+  animation: caret var(--dur-breath) steps(1, end) infinite;
+}
+@keyframes caret {
+  50% {
+    opacity: 0;
+  }
+}
+
+.presence__doing {
+  min-height: 1.5em;
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+}
+.presence__spend {
+  margin: 0;
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+}
+
+/* ---------- "Why did you bring that up?" ---------- */
+
+.why {
+  display: grid;
+  gap: var(--space-2);
+  margin-top: var(--space-1);
+}
+.why__toggle {
+  justify-self: start;
+  min-height: var(--target-min);
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+}
+.why__panel {
+  display: grid;
+  gap: var(--space-3);
+  padding-left: var(--space-3);
+  border-left: 1.5px dotted var(--line-strong);
+}
+.why__panel p,
+.why__claims {
+  margin: 0;
+}
+.why__claims {
+  display: grid;
+  gap: var(--space-3);
+  padding: 0;
+  list-style: none;
+}
+.why__conflict {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+/* ---------- A remembered detail ---------- */
+
+.claim {
+  display: grid;
+  gap: var(--space-2);
+  min-width: 0;
+  padding: var(--space-4);
+  color: var(--text);
+  background: var(--bg-raised);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  overflow-wrap: anywhere;
+}
+.claim[data-status='forgotten'],
+.claim[data-status='superseded'],
+.claim[data-status='withdrawn'] {
+  background: var(--bg-sunken);
+  border-style: dashed;
+}
+.claim > p,
+.claim blockquote {
+  margin: 0;
+}
+.claim__class {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+.claim__text {
+  font-size: var(--text-lg);
+  line-height: var(--leading-snug);
+}
+.claim__why {
+  font-weight: var(--weight-strong);
+}
+.claim__meta {
+  flex-wrap: wrap;
+}
+.claim__quote {
+  padding-left: var(--space-3);
+  color: var(--text-muted);
+  border-left: var(--stitch-width) dashed var(--stitch);
+}
+.claim__links {
+  margin: 0;
+  padding-left: var(--space-4);
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+}
+.claim__flags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  font-size: var(--text-sm);
+}
+.claim__row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.claim__form {
+  display: grid;
+  gap: var(--space-2);
+}
+.claim__form p {
+  margin: 0;
+}
+.claim__note:empty {
+  display: none;
+}
+
+/* ---------- Outcomes beside what they changed ---------- */
+
+.receipt {
+  display: grid;
+  gap: var(--space-2);
+  max-width: var(--exhibit-wide);
+  padding: var(--space-3) var(--space-4);
+  background: var(--bg-sunken);
+  border-left: var(--stitch-width) solid var(--status-waiting);
+  border-radius: var(--radius-control);
+}
+.receipt[data-status='confirmed'] {
+  border-left-color: var(--status-done);
+}
+.receipt[data-status='needs_review'] {
+  border-left-color: var(--status-failed);
+}
+.receipt[data-execution='simulated'] {
+  border-left-style: dashed;
+}
+.receipt p {
+  margin: 0;
+}
+.receipt__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+}
+.receipt code {
+  overflow-wrap: anywhere;
+}
+
+/* ---------- Background work ---------- */
+
+.work {
+  margin: 0;
+  color: var(--text-muted);
+}
+.work summary {
+  min-height: var(--target-min);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  cursor: pointer;
+}
+.work--returned {
+  color: var(--text);
+}
+
+/* ---------- The creature speaks first ---------- */
+
+.invites {
+  display: grid;
+  gap: var(--space-4);
+  margin-top: var(--space-5);
+}
+.invite,
+.invitation-sheet {
+  display: grid;
+  gap: var(--space-3);
+  max-width: var(--encounter-width);
+  padding: var(--space-5);
+  background: var(--bg-raised);
+  border: var(--stitch-width) dashed var(--stitch);
+  border-radius: var(--radius-card);
+}
+.invitation-sheet {
+  max-width: var(--exhibit-wide);
+}
+.invite > p,
+.invitation-sheet > p {
+  margin: 0;
+}
+.invite__question {
+  font-family: var(--font-display);
+  font-size: var(--text-xl);
+  line-height: var(--leading-tight);
+}
+.invite__reason {
+  color: var(--text-muted);
+}
+.invite__quiet {
+  margin: var(--space-4) 0 0;
+}
+.invite[data-answer='dismissed'],
+.invite[data-answer='snoozed'] {
+  opacity: 0.8;
+}
+
+@media (max-width: 30rem) {
+  .claim,
+  .invite,
+  .invitation-sheet {
+    padding: var(--space-3);
+  }
+  .claim__row > .btn {
+    flex: 1 1 auto;
+  }
+}
