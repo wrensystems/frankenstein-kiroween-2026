@@ -1,13 +1,10 @@
 import { useCallback, useEffect, useReducer, useRef } from 'react';
 import type { ApprovalRecord, StoredArtifact, TurnRequest, WorkUpdate } from '../../shared/contracts';
-import { fetchEncounter, sendTurn } from '../api';
-import { stopTurn } from '../cognition/stop';
+import { fetchEncounter, sendTurn, stopTurn } from '../api';
 import { initialState, reduce } from './state';
 
 /** How long the creature stays in its speaking pose after the last word. */
 const SPEAKING_MS = 1800;
-/** How long the server gets to confirm a cancel before the connection is dropped. */
-const STOP_GRACE_MS = 2500;
 
 export type RunResult = 'ok' | 'failed' | 'stopped';
 
@@ -71,16 +68,12 @@ export function useEncounter() {
     }
   }, []);
 
-  /**
-   * Stop the running turn. The server is asked first so it stops work and says so in the stream;
-   * if it cannot, or says nothing within a moment, the connection is dropped here.
-   */
+  /** Stop the running turn: the server is asked first so it stops the paid call, then the local reader is dropped (api.ts). */
   const stop = useCallback(() => {
     const ac = abortRef.current;
     if (!ac) return;
-    const turnId = stateRef.current.turnId;
     dispatch({ type: 'stopping' });
-    void stopTurn(turnId, () => ac.abort(), STOP_GRACE_MS);
+    void stopTurn(stateRef.current.turnId, ac);
   }, []);
   const reopen = useCallback((stored: StoredArtifact) => dispatch({ type: 'reopen', stored }), []);
   const notify = useCallback((text: string) => dispatch({ type: 'notice', text }), []);

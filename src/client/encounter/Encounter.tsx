@@ -86,7 +86,7 @@ export function Encounter({ entries, busy, titleOf, destinationOf, onStop, onRet
             ) : b.entry.kind === 'person' ? (
               <PersonLine text={b.entry.text} />
             ) : b.entry.kind === 'creature' ? (
-              <CreatureLine text={b.entry.text} streaming={b.entry.streaming} />
+              <CreatureLine text={b.entry.text} streaming={b.entry.streaming} explainable={b.entry.model} />
             ) : b.entry.kind === 'receipt' ? (
               <ReceiptNote receipt={b.entry.receipt} />
             ) : b.entry.kind === 'work' ? (

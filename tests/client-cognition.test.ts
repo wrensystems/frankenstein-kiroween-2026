@@ -1,8 +1,8 @@
 import { createElement } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { stopTurn } from '../src/client/cognition/stop';
+import { stopTurn } from '../src/client/api';
 import type { ApprovalRecord, ClaimDetail, ClaimRecord, JobRecord, Provenance, Receipt, StoredArtifact, TurnEvent, WorkUpdate } from '../src/shared/contracts';
-import { CLASS_INFO } from '../src/client/cognition/claims';
+import { CLASS_INFO, isRealMatch } from '../src/client/cognition/claims';
 import { afterAction } from '../src/client/cognition/ClaimCard';
 import { inQuietHours, jobUpdate, visibleInvitations } from '../src/client/cognition/quiet';
 import { remaining } from '../src/client/cognition/SpendNote';
@@ -94,6 +94,43 @@ describe('streaming conversation', () => {
   });
 });
 
+describe('"Why did you bring that up?" is only for lines a model spoke', () => {
+  const live = { type: 'inference', provider: { id: 'openai', label: 'OpenAI', kind: 'live', modalities: ['text'], toolCalling: true, egress: true } } as TurnEvent;
+  const fixture = { type: 'inference', provider: { id: 'fixture', label: 'Fixture', kind: 'fixture', modalities: ['text'], toolCalling: false, egress: false } } as TurnEvent;
+
+  it('marks streamed and whole lines from a live model, and not the fixture voice or a lookup summary', () => {
+    const spoken = play([live, { type: 'text.delta', delta: 'Blue' }, { type: 'text', text: 'Blue door.' }], started());
+    expect(creatureLines(spoken)).toEqual([expect.objectContaining({ text: 'Blue door.', model: true })]);
+    const notice = play([fixture, { type: 'text', text: '1 from Todoist (fixture). Simulated.' }], started());
+    expect(creatureLines(notice)).toEqual([expect.objectContaining({ model: false })]);
+    expect(reduce(started(), { type: 'said', text: 'Shall we look at the moon?' }).entries.at(-1)).not.toHaveProperty('model');
+  });
+
+  it('marks replayed lines by the provider of their own turn', () => {
+    const turn = (kind: 'live' | 'fixture') => ({
+      id: kind, habitatId: 'h', status: 'completed', createdAt: prov.retrievedAt, completedAt: prov.retrievedAt, toolCalls: [], artifacts: [],
+      provider: { id: kind, label: kind, kind, modalities: ['text'], toolCalling: false, egress: false },
+      messages: [{ role: 'creature', text: `said by ${kind}`, at: prov.retrievedAt }],
+    });
+    const s = reduce(initialState, { type: 'history', history: { habitatId: 'h', turns: [turn('live'), turn('fixture')] } as never });
+    expect(creatureLines(s).map((e) => (e.kind === 'creature' ? e.model : undefined))).toEqual([true, false]);
+  });
+
+  it('leaves out matches that rest on short or everyday words, and keeps links and corrections', () => {
+    expect(isRealMatch({ reason: 'text_match', matchedTerms: ['not', 'read', 'back', '1', 'id'] })).toBe(false);
+    expect(isRealMatch({ reason: 'text_match', matchedTerms: [] })).toBe(false);
+    expect(isRealMatch({ reason: 'text_match', matchedTerms: ['lantern'] })).toBe(true);
+    expect(isRealMatch({ reason: 'linked', matchedTerms: [] })).toBe(true);
+    expect(isRealMatch({ reason: 'correction', matchedTerms: [] })).toBe(true);
+  });
+
+  it('keeps no half sentence when a turn fails, as when it is stopped', () => {
+    const s = play([{ type: 'text.delta', delta: 'Half a sentence' }, { type: 'turn.failed', message: 'The model stopped answering.' }], started());
+    expect(creatureLines(s)).toHaveLength(0);
+    expect(s.entries.at(-1)).toMatchObject({ kind: 'notice', text: expect.stringContaining('draft is kept') });
+  });
+});
+
 describe('Stop', () => {
   const fakeFetch = (status: number) => {
     const calls: { url: string; method?: string }[] = [];
@@ -103,31 +140,30 @@ describe('Stop', () => {
     });
     return calls;
   };
-  afterEach(() => {
-    vi.unstubAllGlobals();
-    vi.useRealTimers();
-  });
+  afterEach(() => vi.unstubAllGlobals());
 
-  it('posts to the turn cancel route first and drops the local reader only after the grace period', async () => {
-    vi.useFakeTimers();
+  it('posts to the turn cancel route for the running turn, then drops the local reader', async () => {
     const calls = fakeFetch(202);
-    const abort = vi.fn();
-    await stopTurn('t 1', abort, 2500);
+    const local = new AbortController();
+    await stopTurn('t 1', local);
     expect(calls).toEqual([{ url: '/api/turns/t%201/cancel', method: 'POST' }]);
-    expect(abort).not.toHaveBeenCalled();
-    vi.advanceTimersByTime(2500);
-    expect(abort).toHaveBeenCalledOnce();
+    expect(local.signal.aborted).toBe(true);
   });
 
-  it('drops the reader at once when the server cannot be asked or refuses', async () => {
-    const none = vi.fn();
+  it('drops the reader even when there is no turn yet or the server refuses', async () => {
     const calls = fakeFetch(501);
-    await stopTurn(undefined, none, 2500);
-    expect(none).toHaveBeenCalledOnce();
+    const early = new AbortController();
+    await stopTurn(undefined, early);
+    expect(early.signal.aborted).toBe(true);
     expect(calls).toHaveLength(0);
-    const refused = vi.fn();
-    await stopTurn('t1', refused, 2500);
-    expect(refused).toHaveBeenCalledOnce();
+    const refused = new AbortController();
+    await stopTurn('t1', refused);
+    expect(refused.signal.aborted).toBe(true);
+  });
+
+  it('keeps the turn ID the server announced, so Stop can name it', () => {
+    const s = play([{ type: 'turn.accepted', turnId: 't7', habitatId: 'h', at: prov.retrievedAt }], started());
+    expect(s.turnId).toBe('t7');
   });
 });
 
@@ -277,5 +313,9 @@ describe('renderers for research and invitation (server-side render smoke)', () 
     const closed = await html('invitation', { ...payload, status: 'dismissed' });
     expect(closed).not.toContain('Not now');
     expect(closed).toContain('I will not ask again');
+    // A snoozed one is put off, not turned down, and offers no answers.
+    const snoozed = await html('invitation', { ...payload, status: 'snoozed' });
+    expect(snoozed).toContain('You put this off');
+    expect(snoozed).not.toContain('Not now');
   });
 });

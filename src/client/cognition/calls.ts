@@ -7,7 +7,6 @@ import {
   InferenceGrant,
   InvitationRecord,
   JobRecord,
-  ProviderBudget,
   QuietHours,
   RetrievalResult,
   StoredArtifact,
@@ -51,16 +50,6 @@ const id = (path: string, key: string, value: string) => path.replace(`:${key}`,
 
 // --- turns ---------------------------------------------------------------
 
-/** Ask the server to stop a running turn. Resolves true when it accepted; false when it could not (the caller then drops the connection itself). */
-export async function cancelTurn(turnId: string): Promise<boolean> {
-  try {
-    const res = await fetch(id(ApiPaths.cancelTurn, 'turnId', turnId), { method: 'POST', credentials: 'same-origin' });
-    return res.status === 202 || res.ok;
-  } catch {
-    return false;
-  }
-}
-
 // --- memory --------------------------------------------------------------
 
 export const recall = (text: string) =>
@@ -83,5 +72,4 @@ export const getQuietHours = () => call(ApiPaths.quietHours, QuietHours.nullable
 
 export const listArtifacts = () => call(ApiPaths.artifacts, z.object({ artifacts: z.array(StoredArtifact) }).parse);
 export const getArtifact = (artifactId: string) => call(id(ApiPaths.artifact, 'artifactId', artifactId), StoredArtifact.parse);
-export const getBudget = () => call(ApiPaths.inferenceBudget, ProviderBudget.parse);
 export const listGrants = () => call(ApiPaths.inferenceGrants, z.object({ grants: z.array(InferenceGrant) }).parse);

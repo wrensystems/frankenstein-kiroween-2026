@@ -11,6 +11,8 @@ export interface EncounterActions {
   /** Run one capability again with new arguments, as an explicit control. */
   invoke(capability: string, args: unknown, text: string): void;
   busy: boolean;
+  /** The creature's own question, taken up: it joins the conversation and the message box gets focus. */
+  bringQuestion(question: string): void;
   saveExhibit(req: ExhibitSaveRequest): Promise<StoredArtifact>;
   /** Stored artifact IDs already kept in an exhibit this session. */
   keptIds: ReadonlySet<string>;

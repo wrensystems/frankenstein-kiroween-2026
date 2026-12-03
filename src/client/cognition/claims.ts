@@ -1,4 +1,4 @@
-import type { ClaimRecord, EffectiveTime, ObservationClass } from '../../shared/contracts';
+import type { ClaimRecord, EffectiveTime, ObservationClass, RetrievalWhy } from '../../shared/contracts';
 
 /**
  * How a remembered detail is known, in the person's words. Each class has its own
@@ -36,5 +36,20 @@ export const SOURCE_KIND: Record<ClaimRecord['source']['kind'], string> = {
   import: 'an import',
   claim: 'another remembered detail',
 };
+
+/** Words that match nearly any sentence. A claim that matched only on these shares nothing real with the line. */
+const COMMON = new Set(
+  'back read from with that this have been were into then than them will your what when just also more some very here there came come like made make does done about not one two get got did say said use used see saw let way new old'.split(' '),
+);
+
+/**
+ * Did this match rest on at least one word worth the name? Text matches that found nothing
+ * but short or everyday words (or no words: the server's "newest things" fallback) are not
+ * evidence the line has to do with the claim. Links and corrections always count.
+ */
+export function isRealMatch(why: Pick<RetrievalWhy, 'reason' | 'matchedTerms'>): boolean {
+  if (why.reason !== 'text_match') return true;
+  return why.matchedTerms.some((t) => /^\p{L}{4,}$/u.test(t) && !COMMON.has(t.toLowerCase()));
+}
 
 export const isOpen = (c: Pick<ClaimRecord, 'status'>) => c.status === 'active';

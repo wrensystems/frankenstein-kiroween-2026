@@ -36,6 +36,8 @@ export function ClaimCard({
   onChanged?(claim: ClaimRecord): void;
 }) {
   const [claim, setClaim] = useState(initial);
+  // The reason it came up belongs to the claim as it was; after a change it no longer describes what is shown.
+  const [whyNow, setWhyNow] = useState(why);
   const [mode, setMode] = useState<Mode>('view');
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState('');
@@ -55,6 +57,7 @@ export function ClaimCard({
     try {
       const next = afterAction(await claimAction(claim.id, action));
       setClaim(next);
+      setWhyNow(undefined);
       setText(next.text);
       setNote(done);
       setMode('view');
@@ -87,7 +90,7 @@ export function ClaimCard({
         {gone ? 'The words are gone. Only the fact that something was here remains.' : claim.text}
       </p>
 
-      {why ? <p className="claim__why">{why.explanation}</p> : null}
+      {whyNow?.explanation ? <p className="claim__why">{whyNow.explanation}</p> : null}
 
       <p className="meta claim__meta">
         <span>{cls.plain}</span>
@@ -97,7 +100,7 @@ export function ClaimCard({
         <span>From {SOURCE_KIND[claim.source.kind]}</span>
         <time dateTime={claim.createdAt}>{new Date(claim.createdAt).toLocaleDateString(undefined, { dateStyle: 'medium' })}</time>
       </p>
-      {claim.source.quote && !gone ? <blockquote className="claim__quote">{claim.source.quote}</blockquote> : null}
+      {claim.source.quote && !gone && claim.source.quote.trim().toLowerCase() !== claim.text.trim().toLowerCase() ? <blockquote className="claim__quote">{claim.source.quote}</blockquote> : null}
       {claim.uncertaintyNote ? <p className="marginalia">{claim.uncertaintyNote}</p> : null}
 
       {links.length ? (

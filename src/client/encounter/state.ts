@@ -21,7 +21,8 @@ export type StepStatus = 'running' | 'done' | 'failed' | 'stopped';
 export type Entry =
   | { id: string; kind: 'person'; text: string }
   /** `streaming`: words are still arriving; the final `text` event replaces them. */
-  | { id: string; kind: 'creature'; text: string; streaming?: boolean }
+  /** model: a language model said it (not a notice or a lookup summary); only those can be asked "Why did you bring that up?". */
+  | { id: string; kind: 'creature'; text: string; streaming?: boolean; model?: boolean }
   | { id: string; kind: 'notice'; text: string }
   /** A verified outcome of a write, when it is not attached to the card or artifact it changed. */
   | { id: string; kind: 'receipt'; callId?: string; receipt: Receipt }
@@ -214,7 +215,7 @@ export function reduce(state: EncounterState, action: Action): EncounterState {
         type Timed = { at: string; order: number; make: (id: string) => Entry };
         const items: Timed[] = [];
         for (const m of turn.messages) {
-          items.push({ at: m.at, order: m.role === 'person' ? 0 : 3, make: (id) => ({ id, kind: m.role, text: m.text }) });
+          items.push({ at: m.at, order: m.role === 'person' ? 0 : 3, make: (id) => ({ id, kind: m.role, text: m.text, ...(m.role === 'creature' ? { model: turn.provider.kind === 'live' } : {}) }) });
         }
         for (const c of turn.toolCalls) {
           if (c.provenance) observed[c.capability] = c.provenance.execution;
@@ -291,7 +292,7 @@ export function reduce(state: EncounterState, action: Action): EncounterState {
             };
           }
           const [id] = next(state);
-          return push(state, (eid) => ({ id: eid, kind: 'creature', text: ev.delta, streaming: true }), { phase: 'speaking', streamId: id });
+          return push(state, (eid) => ({ id: eid, kind: 'creature', text: ev.delta, streaming: true, model: state.provider?.kind === 'live' }), { phase: 'speaking', streamId: id });
         }
         case 'text': {
           // The whole message replaces the words that were arriving; it is what is stored and replayed.
@@ -305,7 +306,7 @@ export function reduce(state: EncounterState, action: Action): EncounterState {
               entries: state.entries.map((e) => (e.id === state.streamId && e.kind === 'creature' ? { ...e, text: ev.text, streaming: false } : e)),
             };
           }
-          return push(state, (id) => ({ id, kind: 'creature', text: ev.text }), spoken);
+          return push(state, (id) => ({ id, kind: 'creature', text: ev.text, model: state.provider?.kind === 'live' }), spoken);
         }
         case 'approval.required': {
           if (state.entries.some((e) => e.kind === 'approval' && e.record.id === ev.approval.id)) return state;
@@ -326,6 +327,7 @@ export function reduce(state: EncounterState, action: Action): EncounterState {
           const said = `${ev.receipt.verb}: ${ev.receipt.status === 'confirmed' ? 'confirmed by reading it back' : 'not confirmed yet'}.`;
           // The approval card it answers: the same call, or, once approved, the same capability and destination
           // (an approved write runs in a later turn, so its call has a new ID).
+          // shortcut: Receipt carries no approval ID, so two approved writes to one destination can swap receipts if they arrive out of order. Match on an approval ID once the contract has one.
           const home = state.entries.find(
             (e): e is Extract<Entry, { kind: 'approval' }> =>
               e.kind === 'approval' &&
@@ -395,7 +397,8 @@ export function reduce(state: EncounterState, action: Action): EncounterState {
           return { ...settled(state), busy: false, phase: state.phase === 'speaking' ? 'speaking' : 'idle', announcement: n ? `${count(n, 'thing')} on the table.` : state.announcement };
         }
         case 'turn.failed':
-          return push(settled(state), (id) => ({ id, kind: 'notice', text: `${ev.message} Your draft is kept.` }), { busy: false, phase: 'idle', announcement: ev.message });
+          // Like a stop, a failure keeps no half message: the server stores none and a reload would not show it.
+          return push(settled(dropStream(state)), (id) => ({ id, kind: 'notice', text: `${ev.message} Your draft is kept.` }), { busy: false, phase: 'idle', announcement: ev.message });
       }
       return state;
     }

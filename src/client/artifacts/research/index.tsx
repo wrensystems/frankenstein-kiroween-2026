@@ -36,7 +36,7 @@ function Citation({ source }: { source: SourceIdentity }) {
 
 /**
  * A bounded research assignment and what it found. Every finding sits beside the sources
- * it cites; a finding with no source is not shown. While it is pending the sheet says so and
+ * it cites; every finding carries at least one source (the contract requires it). While it is pending the sheet says so and
  * quietly re-reads itself until it finishes.
  */
 const ResearchArtifact: ArtifactRenderer<'research'> = ({ artifact: first, stored: firstStored }) => {

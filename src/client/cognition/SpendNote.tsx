@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { InferenceGrant, ProviderBudget, ProviderInfo } from '../../shared/contracts';
-import { getBudget, listGrants } from './calls';
+import { fetchInferenceBudget } from '../api';
+import { listGrants } from './calls';
 import './cognition.css';
 
 const usd = (n: number) => `US$${n.toFixed(2)}`;
@@ -24,7 +25,7 @@ export function SpendNote({ provider, refreshKey }: { provider: ProviderInfo; re
   useEffect(() => {
     if (!live) return;
     let on = true;
-    void Promise.allSettled([getBudget(), listGrants()]).then(([b, g]) => {
+    void Promise.allSettled([fetchInferenceBudget(), listGrants()]).then(([b, g]) => {
       if (!on) return;
       const now = Date.now();
       const mine =

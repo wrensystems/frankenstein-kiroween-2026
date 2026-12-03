@@ -158,6 +158,10 @@ export function App() {
       busy: state.busy,
       keptIds: kept,
       invoke: (capability, args, text) => void invoke(capability, args, text),
+      bringQuestion: (question) => {
+        say(question);
+        inputRef.current?.focus();
+      },
       saveExhibit: async (req: ExhibitSaveRequest) => {
         const stored = await saveExhibit(req);
         setKept((k) => new Set([...k, ...req.artifactIds]));
@@ -167,7 +171,7 @@ export function App() {
         return stored;
       },
     }),
-    [invoke, state.busy, kept],
+    [invoke, say, state.busy, kept],
   );
 
   if (error)

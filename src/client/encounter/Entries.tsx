@@ -9,7 +9,7 @@ import type { Entry } from './state';
 type StepEntry = Extract<Entry, { kind: 'step' }>;
 
 /** A creature line is dialogue (Atkinson). Aside remarks use .marginalia elsewhere. */
-export function CreatureLine({ text, streaming, explainable = true }: { text: string; streaming?: boolean; explainable?: boolean }) {
+export function CreatureLine({ text, streaming, explainable = false }: { text: string; streaming?: boolean; explainable?: boolean }) {
   return (
     <div className="line line--creature" aria-busy={streaming || undefined}>
       <p>
@@ -128,7 +128,7 @@ export function ApprovalCard({
         <ReceiptNote receipt={entry.receipt} title={title} />
       ) : status === 'approved' ? (
         <p role="status" className="marginalia">
-          Approved. I will show here what actually happened once I can read it back.
+          Approved. The result appears below once it has run, with where it came from.
         </p>
       ) : status === 'declined' ? (
         <p role="status" className="marginalia">
@@ -165,7 +165,7 @@ export function Step({
         </span>
         <p className="marginalia">Looking with {title}&hellip;</p>
         <button type="button" className="btn btn--ghost" onClick={onStop}>
-          Stop looking
+          Stop this turn
         </button>
       </div>
     );

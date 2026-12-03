@@ -48,6 +48,7 @@ export function useBackground(key: string, onJobs: (jobs: WorkUpdate[]) => void)
 
   useEffect(() => {
     dead.current = { jobs: false, invitations: false };
+    if (!key) return; // the session has not arrived yet
     shown.current = new Set();
     setInvitations([]);
     setQuiet(null);
