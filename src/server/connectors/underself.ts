@@ -50,7 +50,7 @@ export const ListArgs = z.object({ limit: z.number().int().min(1).max(50).defaul
 export const SearchArgs = z.object({ query: z.string().trim().min(1).max(100), limit: z.number().int().min(1).max(50).default(20) });
 export const GetArgs = z.object({ dreamId: DreamId });
 export const PatternsArgs = z.object({ language: z.string().regex(/^[a-z]{2}$/, 'ISO 639-1 code such as en').optional() });
-export const RecordArgs = z.object({ text: z.string().trim().min(20).max(20_000), date: Day.optional() });
+export const RecordArgs = z.object({ text: z.string().trim().min(20, 'A dream needs at least 20 characters.').max(20_000), date: Day.optional() });
 export const AnalyzeArgs = z.object({ dreamId: DreamId, length: z.enum(['short', 'long']).default('short') });
 
 const DreamRow = z.object({ dreamId: z.string(), date: z.string(), summary: z.string().nullable(), hasReading: z.boolean() });

@@ -1,5 +1,6 @@
 import type { FastifyPluginAsync } from 'fastify';
 import { ApiPaths, ApprovalPreviewRequest, InferenceGrantRequest } from '../../shared/contracts';
+import { plainIssues } from '../../shared/plain';
 import { requiresApproval, resolveTarget } from '../executor';
 import { payloadFingerprint } from '../fingerprint';
 
@@ -18,7 +19,7 @@ const approvals: FastifyPluginAsync = async (app) => {
     if (!organ) return reply.code(404).send({ error: 'unknown_capability' });
     if (!requiresApproval(organ.effect)) return reply.code(400).send({ error: 'no_approval_needed', message: `${organ.name} is a ${organ.effect}.` });
     const args = organ.args.safeParse(parsed.data.args);
-    if (!args.success) return reply.code(400).send({ error: 'invalid_arguments', issues: args.error.issues });
+    if (!args.success) return reply.code(400).send({ error: 'invalid_arguments', message: plainIssues(args.error.issues), issues: args.error.issues });
     const target = resolveTarget(organ, args.data);
     if (!target.ok) return reply.code(403).send({ error: 'target_not_allowed', message: target.message });
     const record = app.frank.store.createApproval({

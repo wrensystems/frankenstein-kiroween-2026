@@ -85,7 +85,7 @@ export class TodoistAdapter {
   connection(): Connection {
     const c = this.connector.connection();
     if (c.state === 'ready' && !this.projectId()) {
-      return { ...c, state: 'unlinked', nextStep: 'Choose the dedicated Todoist project in Settings. Tasks are only created there.' };
+      return { ...c, state: 'unlinked', nextStep: 'Set FRANKENSTEIN_TODOIST_PROJECT to the dedicated project and restart (see Live services in the README). Tasks are only created there.' };
     }
     return c;
   }
@@ -98,7 +98,7 @@ export class TodoistAdapter {
   /** Create one task in the dedicated project once, then verify it by ID. */
   async create(a: z.infer<typeof CreateArgs>, ctx: OrganContext): Promise<OrganResult<CreateContent>> {
     const project = this.projectId();
-    if (!project) throw new OrganFailure({ state: 'unlinked', message: 'No dedicated Todoist project is chosen.', nextStep: 'Choose the dedicated Todoist project in Settings.' });
+    if (!project) throw new OrganFailure({ state: 'unlinked', message: 'No dedicated Todoist project is chosen.', nextStep: 'Set FRANKENSTEIN_TODOIST_PROJECT to the dedicated project and restart (see Live services in the README).' });
     const want = { content: a.content, description: a.description ?? '' };
 
     return runEffect<CreateContent>(ctx, { capability: 'task.create', destination: taskTarget(project) }, {
@@ -229,7 +229,7 @@ export class TodoistAdapter {
   private failureOf(f: { error: string; code?: string; retryAfterSeconds?: number }): Failure {
     if (f.retryAfterSeconds !== undefined) return { state: 'quota', message: f.error, retryAfterMs: f.retryAfterSeconds * 1000 };
     if (/not found|no access|do not have access/i.test(f.error) || f.code === 'PROJECT_NOT_FOUND') {
-      return { state: 'not_found', message: f.error, nextStep: 'Check the dedicated Todoist project in Settings.' };
+      return { state: 'not_found', message: f.error, nextStep: 'Check FRANKENSTEIN_TODOIST_PROJECT (see Live services in the README).' };
     }
     return { state: 'unavailable', message: f.error };
   }
@@ -247,7 +247,7 @@ export class TodoistAdapter {
 
   private async fetchTask(id: string, ctx: OrganContext): Promise<TaskView> {
     const project = this.projectId();
-    if (!project) throw new OrganFailure({ state: 'unlinked', message: 'No dedicated Todoist project is chosen.', nextStep: 'Choose the dedicated Todoist project in Settings.' });
+    if (!project) throw new OrganFailure({ state: 'unlinked', message: 'No dedicated Todoist project is chosen.', nextStep: 'Set FRANKENSTEIN_TODOIST_PROJECT to the dedicated project and restart (see Live services in the README).' });
     await this.connector.require('task.get', ctx.signal);
     let res: CallResult;
     try {

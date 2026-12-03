@@ -1,4 +1,5 @@
 import { ApiError, ApiPaths, ApprovalRecord, type OrganDescription } from '../../shared/contracts';
+import { plainIssues } from '../../shared/plain';
 
 /**
  * Writes and delegations are never run on a bare click. The server previews the
@@ -19,9 +20,8 @@ async function post(path: string, body?: unknown): Promise<ApprovalRecord> {
   if (!res.ok) {
     const err = ApiError.safeParse(await res.json().catch(() => undefined));
     if (!err.success) throw new Error(`HTTP ${res.status}`);
-    // A refused argument list names what was wrong; say that instead of the error code.
-    const why = (err.data.issues ?? []).map((i) => (i && typeof i === 'object' && 'message' in i ? String((i as { message: unknown }).message) : '')).filter(Boolean);
-    throw new Error(err.data.message ?? (why.length ? why.join('; ') : err.data.error));
+    // A refused argument list names what was wrong in plain words; never schema text.
+    throw new Error(err.data.message ?? (err.data.issues?.length ? plainIssues(err.data.issues) : err.data.error));
   }
   return ApprovalRecord.parse(await res.json());
 }

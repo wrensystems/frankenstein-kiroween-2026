@@ -76,6 +76,7 @@ export class FixtureTransport implements Transport {
   constructor(
     private readonly service: FixtureService,
     private readonly script: FixtureScript = {},
+    private readonly now: () => Date = () => new Date(),
   ) {}
 
   async start(): Promise<void> {}
@@ -235,7 +236,7 @@ export class FixtureTransport implements Transport {
       if (d.text === text) return this.result(this.body(this.normal('record_dream')[0]!), { dream_id: id, status: 'recorded', duplicate: true, note: 'This dream was already saved a moment ago, so no new dream was created.' });
     }
     const id = `00000000-0000-4000-8000-00000000d${String(this.dreams.size + 4).padStart(3, '0')}`;
-    this.dreams.set(id, { text, date: String(a.date ?? '2026-10-20') });
+    this.dreams.set(id, { text, date: String(a.date ?? this.now().toISOString().slice(0, 10)) });
     return this.result(this.body(this.normal('record_dream')[0]!), { dream_id: id, status: 'recorded' });
   }
 

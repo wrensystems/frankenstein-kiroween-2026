@@ -39,7 +39,7 @@ export type ConnectionState = z.infer<typeof ConnectionState>;
 /** Connection readiness with the next useful step for the person. */
 export const Connection = z.object({
   state: ConnectionState,
-  /** Human next step, e.g. "Link Todoist in Settings". Required unless ready. */
+  /** Human next step, e.g. "Set FRANKENSTEIN_TODOIST_TOKEN and restart". Required unless ready. */
   nextStep: z.string().optional(),
   /** Service origin this connection talks to, if any. */
   service: z.string().optional(),
@@ -731,6 +731,8 @@ export const HabitatSummary = z.object({
   dataOrigin: DataOrigin,
   city: z.string(),
   zone: z.string(),
+  /** Where the city is, so a form can start on the habitat's own place. Read from the fixture, not stored. */
+  place: z.object({ latitudeDeg: z.number().min(-90).max(90), longitudeDeg: z.number().min(-180).max(180) }).optional(),
   description: z.string(),
 });
 export type HabitatSummary = z.infer<typeof HabitatSummary>;

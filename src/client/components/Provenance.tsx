@@ -13,12 +13,22 @@ const ORIGIN_LABEL: Record<P['dataOrigin'], string> = {
   fictional: 'fictional data',
 };
 
-function day(iso: string): string {
-  return new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+function day(iso: string, zone?: string): string {
+  const base: Intl.DateTimeFormatOptions = { dateStyle: 'medium', timeStyle: 'short' };
+  // dateStyle and timeStyle cannot be combined with timeZoneName, so a place's zone spells the fields out.
+  const placed: Intl.DateTimeFormatOptions = { year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short' };
+  try {
+    return new Date(iso).toLocaleString(undefined, zone ? { ...placed, timeZone: zone } : base);
+  } catch {
+    return new Date(iso).toLocaleString(undefined, base); // an unknown zone name: fall back to this browser's
+  }
 }
 
-/** Source, time, rights and execution, shown beside the thing they describe. */
-export function Provenance({ provenance: p }: { provenance: P }) {
+/**
+ * Source, time, rights and execution, shown beside the thing they describe.
+ * `zone` is the place's own IANA zone: the "as of" instant is about that place, so it reads in that zone.
+ */
+export function Provenance({ provenance: p, zone }: { provenance: P; zone?: string }) {
   return (
     <div className="provenance" data-execution={p.execution}>
       <p className="provenance-credit">{p.rights.credit}</p>
@@ -32,7 +42,7 @@ export function Provenance({ provenance: p }: { provenance: P }) {
         {p.asOf && p.asOf !== p.retrievedAt ? (
           <>
             {' · '}
-            <time dateTime={p.asOf}>as of {day(p.asOf)}</time>
+            <time dateTime={p.asOf}>as of {day(p.asOf, zone)}</time>
           </>
         ) : null}
         {p.rights.license ? (

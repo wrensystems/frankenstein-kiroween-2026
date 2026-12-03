@@ -9,6 +9,7 @@ import {
   type OrganContext,
   type Outcome,
 } from '../shared/contracts';
+import { plainIssues } from '../shared/plain';
 import { payloadFingerprint } from './fingerprint';
 import type { Registry } from './registry';
 import type { Store } from './store';
@@ -38,7 +39,7 @@ export async function execute(
 
   const args = organ.args.safeParse(request.args);
   if (!args.success) {
-    return fail({ state: 'invalid_arguments', message: args.error.issues.map((i) => `${i.path.join('.') || 'args'}: ${i.message}`).join('; ') });
+    return fail({ state: 'invalid_arguments', message: plainIssues(args.error.issues) });
   }
 
   const connection = Connection.parse(await organ.connection());

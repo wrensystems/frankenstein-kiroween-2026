@@ -12,7 +12,8 @@ import { posture, type Entry } from './encounter/state';
 import { useEncounter } from './encounter/useEncounter';
 import { HabitatSheet } from './habitat/HabitatSheet';
 import { Shelf, type ShelfStatus } from './shelf/Shelf';
-import { WhatCanWeDo } from './what-can-we-do/WhatCanWeDo';
+import { hostsOf } from './components/format';
+import { WhatCanWeDo, howItRuns } from './what-can-we-do/WhatCanWeDo';
 import '@fontsource/spectral/400.css';
 import '@fontsource/spectral/500.css';
 import '@fontsource/spectral/400-italic.css';
@@ -66,6 +67,11 @@ export function App() {
   );
   const artFinder = textTools.find((t) => t.organ.effect === 'read' && t.organ.artifactKinds.some((k) => k === 'image' || k === 'exhibit'));
   const organByName = useMemo(() => new Map(organs.map((o) => [o.name, o])), [organs]);
+  const destinationOf = (capability: string) => {
+    const o = organByName.get(capability);
+    if (!o) return undefined;
+    return { mode: howItRuns(o, state.observed[capability]).mode, hosts: hostsOf(o.connection.service) };
+  };
 
   /**
    * Run one capability as an explicit control. A write or hand-off first becomes
@@ -81,7 +87,7 @@ export function App() {
           holdForApproval(await previewApproval(capability, args), request);
           return true;
         } catch (e) {
-          notify(`I could not prepare ${organ.title}: ${(e as Error).message}`);
+          notify(`I could not prepare ${organ.title}. ${(e as Error).message}`);
           return false;
         }
       }
@@ -96,7 +102,7 @@ export function App() {
     try {
       await approve(entry.record.id);
     } catch (e) {
-      setApproval(entry.id, 'failed', `${(e as Error).message}. Nothing was sent.`);
+      setApproval(entry.id, 'failed', `${(e as Error).message.replace(/\.$/, '')}. Nothing was sent.`);
       return;
     }
     setApproval(entry.id, 'approved');
@@ -186,6 +192,7 @@ export function App() {
             entries={state.entries}
             busy={state.busy}
             titleOf={titleOf}
+            destinationOf={destinationOf}
             onStop={stop}
             onRetry={retry}
             onApprove={(entry) => void approveAndRun(entry)}
@@ -252,6 +259,7 @@ export function App() {
           busy={state.busy}
           ctx={{
             zone: session.habitat.zone,
+            place: session.habitat.place ? { name: session.habitat.city, ...session.habitat.place } : undefined,
             today: new Date().toLocaleDateString('sv-SE'),
             now: new Date().toTimeString().slice(0, 5),
           }}

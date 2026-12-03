@@ -85,6 +85,8 @@ function Capability({
   const ex = EXECUTION[run.mode];
   const arg = freeTextArg(organ);
   const schema = organ.argsSchema as Schema;
+  const argMin = arg ? schema.properties?.[arg]?.minLength : undefined;
+  const argMax = arg ? schema.properties?.[arg]?.maxLength : undefined;
   const form = ready && !arg && formable(schema);
 
   function submit(e: FormEvent) {
@@ -111,7 +113,13 @@ function Capability({
           </span>
         </li>
         <li>{EFFECT[organ.effect]}</li>
-        {organ.dataClasses.length ? <li>Sends out: {organ.dataClasses.map((d) => DATA[d]).join(', ')}.</li> : <li>Sends nothing out.</li>}
+        {run.mode === 'simulated' ? (
+          <li>Sends nothing out: the service is not contacted.</li>
+        ) : organ.dataClasses.length ? (
+          <li>Sends out: {organ.dataClasses.map((d) => (organ.effect === 'read' && d === 'habitat_text' ? 'only the words or ID you ask about' : DATA[d])).join(', ')}.</li>
+        ) : (
+          <li>Sends nothing out.</li>
+        )}
         {organ.requiredGrants.length ? <li>Needs your permission: {organ.requiredGrants.join(', ')}.</li> : null}
       </ul>
       {!ready && organ.connection.nextStep ? <p className="cap__next">Next step: {organ.connection.nextStep}</p> : null}
@@ -120,11 +128,26 @@ function Capability({
           <label htmlFor={`${id}-t`} className="sr-only">
             Try {organ.title}
           </label>
-          <input id={`${id}-t`} className="field" value={text} onChange={(e) => setText(e.target.value)} placeholder={`Try ${organ.title.toLowerCase()}\u2026`} maxLength={4000} />
+          <input
+            id={`${id}-t`}
+            className="field"
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            placeholder={`Try ${organ.title.toLowerCase()}\u2026`}
+            required
+            minLength={argMin}
+            maxLength={Math.min(argMax ?? 4000, 4000)}
+            aria-describedby={argMin && argMin > 1 ? `${id}-min` : undefined}
+          />
           <button type="submit" className="btn" disabled={busy || !text.trim()}>
             {needsApproval(organ) ? 'Preview it' : 'Try it'}
           </button>
         </form>
+      ) : null}
+      {ready && arg && argMin && argMin > 1 ? (
+        <p id={`${id}-min`} className="cap__note">
+          Needs at least {argMin} characters.
+        </p>
       ) : null}
       {form ? (
         <details className="cap__details">
