@@ -1,4 +1,4 @@
-import { useRef, type KeyboardEvent, type RefObject } from 'react';
+import { useEffect, useRef, type KeyboardEvent, type RefObject } from 'react';
 import type { StoredArtifact } from '../../shared/contracts';
 import { CaptureEntry } from './capture';
 
@@ -43,6 +43,21 @@ export function Composer({
   inputRef,
 }: ComposerProps) {
   const form = useRef<HTMLFormElement>(null);
+  const bar = useRef<HTMLDivElement>(null);
+
+  // Publish the bar's height so the page can keep focused and scrolled-to things clear of it.
+  useEffect(() => {
+    const el = bar.current;
+    if (!el) return;
+    const set = () => document.documentElement.style.setProperty('--composer-h', `${el.offsetHeight}px`);
+    set();
+    const ro = new ResizeObserver(set);
+    ro.observe(el);
+    return () => {
+      ro.disconnect();
+      document.documentElement.style.removeProperty('--composer-h');
+    };
+  }, []);
 
   function key(e: KeyboardEvent<HTMLTextAreaElement>) {
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -55,7 +70,7 @@ export function Composer({
   const lines = Math.min(8, Math.max(2, draft.split('\n').length));
 
   return (
-    <div className="composer-bar">
+    <div className="composer-bar" ref={bar}>
     <form
       ref={form}
       id="composer"
@@ -114,7 +129,7 @@ export function Composer({
         </div>
       </div>
 
-      {quickTools.length ? (
+      {quickTools.length && draft.trim() ? (
         <div className="composer__tools" role="group" aria-label="Choose how to use your words">
           <p className="composer__tools-note">No language model is connected, so I cannot choose for you. Use your words with:</p>
           {quickTools.map((t) => (

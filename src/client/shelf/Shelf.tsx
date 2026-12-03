@@ -69,6 +69,9 @@ export function Shelf({
                       {items.length} {items.length === 1 ? 'picture' : 'pictures'} &middot; kept{' '}
                       <time dateTime={s.createdAt}>{dayAndClock(s.createdAt)}</time>
                     </span>
+                    {s.artifact.kind === 'exhibit' && s.artifact.payload.note ? (
+                      <span className="shelf__note">&ldquo;{s.artifact.payload.note}&rdquo;</span>
+                    ) : null}
                     <span className="shelf__action">Lay it back on the table</span>
                   </span>
                 </button>

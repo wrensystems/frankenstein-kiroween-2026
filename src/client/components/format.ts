@@ -26,7 +26,7 @@ export function rightsLine(p: Provenance): string {
   return 'Rights unknown';
 }
 
-/** Human host name for a service URL, e.g. "api.artic.edu". */
+/** Human host name for one service URL, e.g. "api.artic.edu". */
 export function hostOf(url?: string): string | undefined {
   if (!url) return undefined;
   try {
@@ -34,4 +34,14 @@ export function hostOf(url?: string): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+/**
+ * Host names for a connection's `service`, which may name several services
+ * joined by commas or spaces. "https://a.org, https://b.org" becomes "a.org, b.org".
+ */
+export function hostsOf(service?: string): string | undefined {
+  if (!service) return undefined;
+  const hosts = [...new Set(service.split(/[,\s]+/).filter(Boolean).map((s) => hostOf(s) ?? s))];
+  return hosts.length ? hosts.join(', ') : undefined;
 }

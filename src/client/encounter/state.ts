@@ -128,7 +128,12 @@ export function reduce(state: EncounterState, action: Action): EncounterState {
           });
         }
         for (const stored of turn.artifacts) {
-          const call = [...turn.toolCalls].reverse().find((c) => c.startedAt <= stored.createdAt) ?? turn.toolCalls[0];
+          // The server writes a call's completion time and all its artifacts' creation time in one
+          // transaction, so they are equal. That is the link the wire shape allows; matching by start
+          // time attaches a result to the wrong call when calls overlap.
+          // shortcut: StoredArtifact carries no call id. Two calls finishing in the same millisecond cannot be told apart; ask foundation to expose it.
+          const call =
+            turn.toolCalls.find((c) => c.completedAt === stored.createdAt) ?? (turn.toolCalls.length === 1 ? turn.toolCalls[0] : undefined);
           items.push({
             at: stored.createdAt,
             order: 2,

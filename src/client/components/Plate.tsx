@@ -99,7 +99,22 @@ export function Plate({ title, headingLevel = 3, image, embed = 'direct', maker,
             {date}
           </p>
         ) : null}
-        {provenance ? <Meta provenance={provenance} source={source} /> : null}
+        {provenance ? (
+          <Meta provenance={provenance} source={source} />
+        ) : (
+          // A kept item has no fresh provenance of its own, but it keeps the museum it came from.
+          <p className="meta">
+            <span>
+              {source.url ? (
+                <a href={source.url} target="_blank" rel="noreferrer">
+                  {source.name}
+                </a>
+              ) : (
+                source.name
+              )}
+            </span>
+          </p>
+        )}
         <p className="plate__credit">{credit}</p>
         {note ? <p className="marginalia plate__note">{note}</p> : null}
         <div className="plate__actions">

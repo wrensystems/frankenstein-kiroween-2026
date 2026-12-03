@@ -2,7 +2,7 @@ import { useId, useState, type FormEvent } from 'react';
 import type { DataClass, Effect, Execution, OrganDescription, ProviderInfo } from '../../shared/contracts';
 import { textArgument } from '../api';
 import { Sheet } from '../components/Sheet';
-import { EXECUTION, hostOf } from '../components/format';
+import { EXECUTION, hostsOf } from '../components/format';
 import './what-can-we-do.css';
 
 const DATA: Record<DataClass, string> = {
@@ -37,12 +37,11 @@ const CONNECTION = {
  */
 export function howItRuns(o: OrganDescription, observed?: Execution): { mode: Execution; detail: string; seen: boolean } {
   if (observed) {
-    const host = hostOf(o.connection.service);
-    return { mode: observed, detail: observed === 'live' && host ? host : EXECUTION[observed].plain, seen: true };
+    const hosts = hostsOf(o.connection.service);
+    return { mode: observed, detail: observed === 'live' && hosts ? hosts : EXECUTION[observed].plain, seen: true };
   }
-  const host = hostOf(o.connection.service) ?? o.connection.service;
   return o.connection.service
-    ? { mode: 'live', detail: host ?? 'an outside service', seen: false }
+    ? { mode: 'live', detail: hostsOf(o.connection.service) ?? 'an outside service', seen: false }
     : { mode: 'local', detail: 'no outside service', seen: false };
 }
 

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { EncounterHistory, Provenance, StoredArtifact, TurnEvent } from '../src/shared/contracts';
+import { hostsOf } from '../src/client/components/format';
 import { initialState, posture, reduce, searchKey, toBlocks, type Action, type EncounterState } from '../src/client/encounter/state';
 
 const prov: Provenance = {
@@ -143,6 +144,51 @@ describe('encounter state', () => {
     expect(s.observed['museum.find']).toBe('cache');
     const art = s.entries[2];
     expect(art?.kind === 'artifact' && art.callId).toBe('c1');
+  });
+
+  it('matches replayed results to the call that made them when calls overlap', () => {
+    // c2 starts before c1 finishes. Matching by start time would give c1's picture to c2.
+    const call = (id: string, capability: string, startedAt: string, completedAt: string) => ({
+      id,
+      capability,
+      args: { query: id },
+      status: 'completed' as const,
+      provenance: prov,
+      failure: null,
+      startedAt,
+      completedAt,
+    });
+    const history: EncounterHistory = {
+      habitatId: 'h',
+      turns: [
+        {
+          id: 't1',
+          habitatId: 'h',
+          status: 'completed',
+          provider: { id: 'f', label: 'F', kind: 'fixture', modalities: ['text'], toolCalling: false, egress: false },
+          createdAt: '2026-12-03T05:00:00.000Z',
+          completedAt: '2026-12-03T05:00:09.000Z',
+          messages: [],
+          toolCalls: [
+            call('c1', 'museum.find', '2026-12-03T05:00:01.000Z', '2026-12-03T05:00:04.000Z'),
+            call('c2', 'sky.position', '2026-12-03T05:00:02.000Z', '2026-12-03T05:00:08.000Z'),
+          ],
+          artifacts: [image('a', '2026-12-03T05:00:04.000Z'), image('b', '2026-12-03T05:00:08.000Z')],
+        },
+      ],
+    };
+    const s = reduce(initialState, { type: 'history', history });
+    const byTitle = Object.fromEntries(
+      s.entries.flatMap((e) => (e.kind === 'artifact' ? [[e.stored.artifact.id, [e.callId, e.capability]]] : [])),
+    );
+    expect(byTitle).toEqual({ a: ['c1', 'museum.find'], b: ['c2', 'sky.position'] });
+    expect(toBlocks(s.entries).filter((b) => b.kind === 'spread')).toHaveLength(2);
+  });
+
+  it('names every host of a service that lists several', () => {
+    expect(hostsOf('https://collectionapi.metmuseum.org, https://api.artic.edu')).toBe('collectionapi.metmuseum.org, api.artic.edu');
+    expect(hostsOf('https://api.artic.edu')).toBe('api.artic.edu');
+    expect(hostsOf(undefined)).toBeUndefined();
   });
 
   it('puts a reopened exhibit on the table as from the shelf', () => {
