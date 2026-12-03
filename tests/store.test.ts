@@ -101,7 +101,7 @@ describe('store', () => {
       INSERT INTO effects (id, habitat_id, effect_key, capability, destination, payload_fingerprint, status, turn_id, claimed_at, updated_at)
         VALUES ('eff_1','hab_a','task.create:k0000001','task.create','todoist:p/1','sha256:dddd4444','claimed','turn_1','2026-12-01T00:00:00.000Z','2026-12-01T00:00:00.000Z');`);
     migrate(db);
-    expect(db.pragma('user_version', { simple: true })).toBe(4);
+    expect(db.pragma('user_version', { simple: true })).toBe(migrations.at(-1)!.version);
     expect(db.pragma('foreign_keys', { simple: true })).toBe(1);
     expect(db.prepare(`SELECT count(*) c FROM turn_messages WHERE habitat_id='hab_a' AND turn_id='turn_1'`).get()).toEqual({ c: 1 });
     expect(db.prepare(`SELECT rowid FROM turn_messages_fts WHERE turn_messages_fts MATCH 'owl'`).all()).toHaveLength(1);

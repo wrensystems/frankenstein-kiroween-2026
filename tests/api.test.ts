@@ -22,6 +22,7 @@ import { buildApp } from '../src/server/app';
 import { fixtureProvider } from '../src/server/inference/fixture';
 import { discoverOrgans } from '../src/server/registry';
 import { seedHabitats } from '../src/server/seed';
+import { openSpendLedger } from '../src/server/spend-ledger';
 import { openStore } from '../src/server/store';
 import { recordedFetch } from './helpers/recorded';
 
@@ -38,7 +39,8 @@ const noInference: InferenceProvider = {
 };
 
 async function start(provider: InferenceProvider) {
-  const store = openStore(dbFile);
+  // Tests never touch the machine-wide spend ledger: each store gets its own in-memory one.
+  const store = openStore(dbFile, undefined, { spend: openSpendLedger(':memory:') });
   const habitats = seedHabitats(store);
   const app = await buildApp({
     services: { store, registry: discoverOrgans(), provider, defaultHabitatId: habitats[0]!.id, now: () => new Date(), fetch: recordedFetch },
@@ -57,7 +59,7 @@ describe('HTTP boundary, approvals and egress grants', () => {
   };
 
   async function boundaryApp(provider: InferenceProvider = fixtureProvider) {
-    const store = openStore(':memory:');
+    const store = openStore(':memory:', undefined, { spend: openSpendLedger(':memory:') });
     const habitats = seedHabitats(store);
     const app = await buildApp({ services: { store, registry: new Registry([taskWrite]), provider, defaultHabitatId: habitats[0]!.id, now: () => new Date(), fetch: recordedFetch } });
     const res = await app.inject({ method: 'GET', url: '/api/session' });
@@ -109,7 +111,7 @@ describe('HTTP boundary, approvals and egress grants', () => {
     const seen: (EgressReservation | undefined)[] = [];
     let bound: { ok: true; maxUsd: number } | { ok: false; reason: string } = { ok: true, maxUsd: 0.05 };
     const live: InferenceProvider = {
-      info: { id: 'test-live', label: 'Test live provider', kind: 'live', model: 'm', modalities: ['text'], toolCalling: false, egress: true },
+      info: { id: 'test-live', label: 'Test live provider', kind: 'live', model: 'm', modalities: ['text'], toolCalling: false, egress: true, budgetAccount: 'openai' },
       maxCost: () => bound,
       async *propose(input) {
         seen.push(input.egress);
@@ -138,6 +140,9 @@ describe('HTTP boundary, approvals and egress grants', () => {
     expect(unknown.find((e) => e.type === 'text')).toMatchObject({ text: expect.stringMatching(/No pinned price/) });
     expect(seen).toHaveLength(1);
     expect(store.listInferenceGrants(grant.habitatId)[0]).toMatchObject({ reservedUsd: 0, spentUsd: 0.01 });
+    // The account's global budget row moved with the grant.
+    expect(store.providerBudget('openai')).toMatchObject({ maxUsd: 10, reservedUsd: 0, spentUsd: 0.01 });
+    expect((await app.inject({ method: 'GET', url: '/api/inference/budget' })).json()).toMatchObject({ account: 'openai', maxUsd: 10, spentUsd: 0.01 });
     await app.close();
   });
 });

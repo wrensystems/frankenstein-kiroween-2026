@@ -131,7 +131,7 @@ export function openAIResponsesProvider(opts: ResponsesOptions): InferenceProvid
       return res.json();
     });
   return {
-    info: { id: 'openai-responses', label: `OpenAI ${opts.model} (unqualified)`, kind: 'live', model: opts.model, modalities: ['text', 'image'], toolCalling: true, egress: true },
+    info: { id: 'openai-responses', label: `OpenAI ${opts.model} (unqualified)`, kind: 'live', model: opts.model, modalities: ['text', 'image'], toolCalling: true, egress: true, budgetAccount: 'openai' },
     maxCost,
     async *propose(input, signal) {
       // Refuse to send anything without a grant whose reservation covers this exact call's maximum cost.

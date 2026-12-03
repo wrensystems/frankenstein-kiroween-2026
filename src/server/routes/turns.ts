@@ -1,6 +1,6 @@
 import type { FastifyPluginAsync } from 'fastify';
 import { randomUUID } from 'node:crypto';
-import { ApiPaths, InferenceStep, TurnEvent, TurnRequest, type EgressReservation, type HostContext, type InferenceItem, type Provenance } from '../../shared/contracts';
+import { ApiPaths, InferenceStep, TurnEvent, TurnRequest, type StoredArtifact, type EgressReservation, type HostContext, type InferenceItem, type Provenance } from '../../shared/contracts';
 import { execute } from '../executor';
 
 const TURN_DEADLINE_MS = 30_000;
@@ -75,11 +75,15 @@ const turns: FastifyPluginAsync = async (app) => {
         if (provider.info.egress) {
           // Reserve this call's conservative maximum cost before anything leaves the machine, or refuse.
           const bound = provider.maxCost ? provider.maxCost(input) : { ok: false as const, reason: 'The provider gives no cost bound.' };
-          egress = bound.ok ? store.reserveInference(habitatId, provider.info.id, bound.maxUsd, turnId) : undefined;
+          // The global account budget is reserved in the same transaction; no account row means no egress.
+          const account = provider.info.budgetAccount;
+          egress = bound.ok && account ? store.reserveInference(habitatId, provider.info.id, account, bound.maxUsd, turnId) : undefined;
           if (!egress) {
-            const why = bound.ok
-              ? "is not approved for this habitat, or this call's maximum cost exceeds what is left of its ceiling"
-              : `refused this call: ${bound.reason}`;
+            const why = !bound.ok
+              ? `refused this call: ${bound.reason}`
+              : !account
+                ? 'names no provider account with a spending budget'
+                : "is not approved for this habitat, or this call's maximum cost exceeds what is left of its ceiling or of the account's global budget";
             const text = `${provider.info.label} ${why}. Nothing was sent.`;
             store.addCreatureText(turnId, habitatId, text);
             send({ type: 'text', text });
@@ -103,11 +107,16 @@ const turns: FastifyPluginAsync = async (app) => {
           if (++calls > MAX_CALLS) break;
           proposedThisRound++;
           const callId = `call_${randomUUID()}`;
-          items.push({ type: 'tool_call', callId, capability: step.capability, args: step.args });
+          // providerState stays in this turn's in-memory items only; events and the store get capability and args.
+          items.push({ type: 'tool_call', callId, capability: step.capability, args: step.args, providerState: step.providerState });
           send({ type: 'tool.proposed', callId, capability: step.capability, args: step.args });
           store.startToolCall({ id: callId, turnId, habitatId, capability: step.capability, args: step.args });
           send({ type: 'tool.started', callId });
-          const outcome = await execute(app.frank, { capability: step.capability, args: step.args }, host, abort.signal);
+          // The call record and artifacts are stored in the executor's transaction that settles confirmed effects.
+          let stored: StoredArtifact[] = [];
+          const outcome = await execute(app.frank, { capability: step.capability, args: step.args }, host, abort.signal, (r) => {
+            stored = store.finishToolCall({ id: callId, turnId, habitatId }, r);
+          });
           if (!outcome.ok) {
             store.finishToolCall({ id: callId, turnId, habitatId }, { failure: outcome.failure });
             items.push({ type: 'tool_result', callId, capability: step.capability, ok: false, output: outcome.failure });
@@ -115,7 +124,6 @@ const turns: FastifyPluginAsync = async (app) => {
             continue;
           }
           const { result } = outcome;
-          const stored = store.finishToolCall({ id: callId, turnId, habitatId }, result);
           items.push({ type: 'tool_result', callId, capability: step.capability, ok: true, output: { content: result.content, provenance: result.provenance } });
           send({ type: 'tool.completed', callId, provenance: result.provenance });
           for (const s of stored) send({ type: 'artifact', callId, stored: s });
@@ -139,6 +147,11 @@ const turns: FastifyPluginAsync = async (app) => {
       reply.raw.end();
     }
   });
+
+  // shortcut: stub until the streaming loop lands (C005 A2): it will abort the running turn and emit turn.cancelled.
+  app.post(ApiPaths.cancelTurn, async (_req, reply) =>
+    reply.code(501).send({ error: 'not_implemented', message: 'Cancelling a running turn arrives with the streaming turn loop.' }),
+  );
 };
 
 /** One clause per source and execution, so a mixed live/cache result never reads as all live. */

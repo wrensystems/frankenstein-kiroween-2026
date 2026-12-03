@@ -24,20 +24,31 @@ import {
   type CacheEntry,
   type Failure,
   type ProviderInfo,
+  ProviderBudget,
+  type EffectState,
+  type IntentionRecord,
+  type JobRecord,
 } from '../shared/contracts';
 import { migrations } from './migrations';
+import type { SpendLedger } from './spend-ledger';
+import { memoryStore, type MemoryStore } from './store-memory';
+import { dueIntentions, expireIntentions, leaseJobs, workStore, type WorkStore } from './store-work';
 
 export type Db = Database.Database;
 
 /** Open (or create) the deployment database, enable foreign keys and WAL, and migrate. */
-export function openStore(file: string, now: () => Date = () => new Date()): Store {
+/**
+ * Open (or create) the deployment database, enable foreign keys and WAL, and migrate.
+ * `spend` is the machine-wide provider spend ledger; without it no live inference is reserved.
+ */
+export function openStore(file: string, now: () => Date = () => new Date(), opts: { spend?: SpendLedger } = {}): Store {
   if (file !== ':memory:') mkdirSync(dirname(file), { recursive: true });
   const db = new Database(file);
   db.pragma('journal_mode = WAL');
   db.pragma('foreign_keys = ON');
   db.pragma('busy_timeout = 5000');
   migrate(db);
-  return new Store(db, now);
+  return new Store(db, now, opts.spend);
 }
 
 export function migrate(db: Db): void {
@@ -71,6 +82,8 @@ export class Store {
   constructor(
     readonly db: Db,
     private readonly now: () => Date,
+    /** Machine-wide account budgets (src/server/spend-ledger.ts). Absent: every live reservation is refused. */
+    readonly spend?: SpendLedger,
   ) {}
 
   private iso(): string {
@@ -148,7 +161,7 @@ export class Store {
       .run(turnId, habitatId, text, this.iso());
   }
 
-  finishTurn(habitatId: string, turnId: string, status: 'completed' | 'failed'): void {
+  finishTurn(habitatId: string, turnId: string, status: 'completed' | 'failed' | 'cancelled'): void {
     this.db.prepare(`UPDATE turns SET status = ?, completed_at = ? WHERE habitat_id = ? AND id = ?`).run(status, this.iso(), habitatId, turnId);
   }
 
@@ -405,8 +418,8 @@ export class Store {
 
   /**
    * Startup sweep: no process owns a `dispatched` effect after a restart, so
-   * its outcome is unknown. shortcut: scoped reconciliation reads that resolve
-   * unknown effects arrive with the due-work tick (Campaign 005).
+   * its outcome is unknown. boot then runs reconcileUnknownEffects
+   * (src/server/reconcile.ts), which asks each organ's reconcile() for a scoped read.
    */
   markInterruptedDispatches(): number {
     return this.db
@@ -416,6 +429,34 @@ export class Store {
          WHERE status = 'dispatched'`,
       )
       .run(this.iso()).changes;
+  }
+
+  /** Effects in one state across every habitat, oldest first (the startup reconciliation runner reads `unknown`). */
+  effectsInState(status: EffectState, limit = 100): EffectRecord[] {
+    return (this.db.prepare(`SELECT * FROM effects WHERE status = ? ORDER BY updated_at, rowid LIMIT ?`).all(status, limit) as EffectRow[]).map(rowToEffect);
+  }
+
+  // --- memory and work (habitat-bound accessors; see store-memory.ts, store-work.ts) ---
+
+  memory(habitatId: string): MemoryStore {
+    return memoryStore(this.db, habitatId, () => this.iso());
+  }
+
+  work(habitatId: string): WorkStore {
+    return workStore(this.db, habitatId, () => this.iso());
+  }
+
+  /** Lease due or lease-expired jobs across habitats for `owner` (see leaseJobs). */
+  leaseJobs(owner: string, opts: { leaseMs: number; limit?: number; kinds?: string[] }): JobRecord[] {
+    return leaseJobs(this.db, this.iso(), owner, opts);
+  }
+
+  dueIntentions(limit?: number): IntentionRecord[] {
+    return dueIntentions(this.db, this.iso(), limit);
+  }
+
+  expireIntentions(): number {
+    return expireIntentions(this.db, this.iso());
   }
 
   // --- approvals ---------------------------------------------------------------
@@ -488,36 +529,66 @@ export class Store {
     return (this.db.prepare(`SELECT * FROM inference_grants WHERE habitat_id = ? ORDER BY created_at DESC`).all(habitatId) as GrantRow[]).map(rowToGrant);
   }
 
-  /** Reserve `usd` against an active, unexpired grant for this provider, atomically. */
-  reserveInference(habitatId: string, providerId: string, usd: number, turnId: string | null): EgressReservation | undefined {
+  /**
+   * Reserve `usd` against an active, unexpired grant for this provider AND the
+   * account's row in the machine-wide spend ledger. The ledger reserves
+   * atomically first; the grant and usage row follow in one immediate
+   * transaction, and the ledger is released if they fail. Either both have
+   * room or nothing is reserved. No ledger, no account row, or an exhausted
+   * account means no egress.
+   */
+  reserveInference(habitatId: string, providerId: string, account: string, usd: number, turnId: string | null): EgressReservation | undefined {
     const micros = Math.round(usd * 1e6);
     const at = this.iso();
-    return this.db.transaction(() => {
-      const g = this.db
+    const spend = this.spend;
+    if (!spend) return undefined;
+    const findGrant = () =>
+      this.db
         .prepare(
           `SELECT id FROM inference_grants WHERE habitat_id = ? AND provider_id = ? AND status = 'active' AND expires_at > ?
              AND reserved_micros + spent_micros + ? <= max_micros ORDER BY created_at LIMIT 1`,
         )
         .get(habitatId, providerId, at, micros) as { id: string } | undefined;
-      if (!g) return undefined;
-      this.db.prepare(`UPDATE inference_grants SET reserved_micros = reserved_micros + ? WHERE habitat_id = ? AND id = ?`).run(micros, habitatId, g.id);
-      const usageId = `use_${randomUUID()}`;
-      this.db
-        .prepare(`INSERT INTO inference_usage (id, habitat_id, grant_id, turn_id, reserved_micros, status, created_at) VALUES (?, ?, ?, ?, ?, 'reserved', ?)`)
-        .run(usageId, habitatId, g.id, turnId, micros, at);
-      return EgressReservation.parse({ grantId: g.id, usageId, providerId, reservedUsd: micros / 1e6 });
-    })();
+    if (!findGrant()) return undefined;
+    // The account ledger first: a crash after this leaves it over-reserved, never under.
+    if (!spend.reserve(account, micros)) return undefined;
+    try {
+      const reserved = this.db.transaction(() => {
+        const g = findGrant();
+        if (!g) return undefined;
+        this.db.prepare(`UPDATE inference_grants SET reserved_micros = reserved_micros + ? WHERE habitat_id = ? AND id = ?`).run(micros, habitatId, g.id);
+        const usageId = `use_${randomUUID()}`;
+        this.db
+          .prepare(`INSERT INTO inference_usage (id, habitat_id, grant_id, turn_id, reserved_micros, status, created_at, account) VALUES (?, ?, ?, ?, ?, 'reserved', ?, ?)`)
+          .run(usageId, habitatId, g.id, turnId, micros, at, account);
+        return EgressReservation.parse({ grantId: g.id, usageId, providerId, reservedUsd: micros / 1e6 });
+      }).immediate();
+      if (!reserved) spend.release(account, micros);
+      return reserved;
+    } catch (err) {
+      spend.release(account, micros);
+      throw err;
+    }
+  }
+
+  /** The provider account's machine-wide spending row. */
+  providerBudget(account: string): ProviderBudget | undefined {
+    return this.spend?.get(account);
   }
 
   /**
    * Settle one call. With a reported cost, release the reservation and record
-   * the spend. Without one, the charge is ambiguous and stays reserved.
+   * the spend. Without one, the charge is ambiguous and stays reserved (here
+   * and in the account ledger). A cost above the reservation is a breach: the
+   * usage row keeps the observed cost, the grant is revoked at its ceiling and
+   * the account ledger is exhausted, so no further call is reserved.
    */
-  settleInference(habitatId: string, usageId: string, usage: { inputTokens?: number; outputTokens?: number; costUsd?: number }): void {
+  settleInference(habitatId: string, usageId: string, usage: { inputTokens?: number; outputTokens?: number; costUsd?: number }): { breach: boolean } {
     const at = this.iso();
+    let toLedger: { account: string; reserved: number; cost: number } | undefined;
     this.db.transaction(() => {
-      const u = this.db.prepare(`SELECT grant_id, reserved_micros, status FROM inference_usage WHERE habitat_id = ? AND id = ?`).get(habitatId, usageId) as
-        | { grant_id: string; reserved_micros: number; status: string }
+      const u = this.db.prepare(`SELECT grant_id, reserved_micros, status, account FROM inference_usage WHERE habitat_id = ? AND id = ?`).get(habitatId, usageId) as
+        | { grant_id: string; reserved_micros: number; status: string; account: string | null }
         | undefined;
       if (!u || u.status !== 'reserved') return;
       if (usage.costUsd === undefined) {
@@ -530,11 +601,20 @@ export class Store {
       this.db
         .prepare(`UPDATE inference_usage SET status = 'settled', input_tokens = ?, output_tokens = ?, cost_micros = ?, settled_at = ? WHERE habitat_id = ? AND id = ?`)
         .run(usage.inputTokens ?? null, usage.outputTokens ?? null, cost, at, habitatId, usageId);
-      // shortcut: a cost above the reservation is recorded in full; the CHECK caps the grant, so an overrun throws and is surfaced.
+      // The grant's CHECK caps it at its ceiling; an overrun spends up to the ceiling and revokes the grant.
       this.db
-        .prepare(`UPDATE inference_grants SET reserved_micros = reserved_micros - ?, spent_micros = spent_micros + ? WHERE habitat_id = ? AND id = ?`)
-        .run(u.reserved_micros, cost, habitatId, u.grant_id);
-    })();
+        .prepare(
+          `UPDATE inference_grants SET reserved_micros = reserved_micros - ?,
+             spent_micros = MIN(spent_micros + ?, max_micros - (reserved_micros - ?)),
+             status = CASE WHEN ? > ? THEN 'revoked' ELSE status END
+           WHERE habitat_id = ? AND id = ?`,
+        )
+        .run(u.reserved_micros, cost, u.reserved_micros, cost, u.reserved_micros, habitatId, u.grant_id);
+      if (u.account) toLedger = { account: u.account, reserved: u.reserved_micros, cost };
+    }).immediate();
+    // After the local commit: a crash in between leaves the ledger reserved (the safe direction).
+    if (toLedger && this.spend) return this.spend.settle(toLedger.account, toLedger.reserved, toLedger.cost);
+    return { breach: false };
   }
 
   // --- habitat switching and reset ------------------------------------------
@@ -543,9 +623,12 @@ export class Store {
     this.db.prepare(`UPDATE sessions SET habitat_id = ?, last_seen_at = ? WHERE id = ?`).run(habitatId, this.iso(), sessionId);
   }
 
-  /** Remove every encounter and artifact of one habitat. The caller reseeds it. */
+  /** Remove every encounter, artifact, claim and piece of work of one habitat. Effects stay. The caller reseeds it. */
   clearHabitat(habitatId: string): { turns: number; artifacts: number } {
     return this.db.transaction(() => {
+      for (const table of ['invitations', 'jobs', 'intentions', 'claims', 'quiet_hours']) {
+        this.db.prepare(`DELETE FROM ${table} WHERE habitat_id = ?`).run(habitatId);
+      }
       const artifacts = this.db.prepare(`DELETE FROM artifacts WHERE habitat_id = ?`).run(habitatId).changes;
       const turns = this.db.prepare(`DELETE FROM turns WHERE habitat_id = ?`).run(habitatId).changes;
       return { turns, artifacts };

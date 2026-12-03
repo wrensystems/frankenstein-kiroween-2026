@@ -2,7 +2,7 @@ import Fastify, { type FastifyInstance, type FastifyPluginAsync, type FastifyReq
 import fastifyStatic from '@fastify/static';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import type { InferenceProvider } from '../shared/contracts';
+import type { InferenceProvider, Recall } from '../shared/contracts';
 import type { Registry } from './registry';
 import type { Store } from './store';
 
@@ -14,6 +14,8 @@ export interface Services {
   defaultHabitatId: string;
   now: () => Date;
   fetch: typeof fetch;
+  /** Memory retrieval (src/server/memory/index.ts via lifecycle.loadRecall). boot always sets it; tests may omit it. */
+  recall?: Recall;
 }
 
 declare module 'fastify' {
