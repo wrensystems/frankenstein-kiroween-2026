@@ -1,0 +1,149 @@
+/* Sky renderer. Uses the shared --fk-* custom properties with plain fallbacks. */
+.artifact-sky {
+  --sky-ink: var(--fk-ink, #1d1b18);
+  --sky-paper: var(--fk-paper, #f4efe4);
+  --sky-accent: var(--fk-accent, #a8582e);
+  --sky-muted: var(--fk-muted, #5f5a52);
+  display: grid;
+  gap: 0.75rem;
+}
+
+.sky-when {
+  margin: 0;
+  color: var(--sky-muted);
+}
+
+.sky-visuals {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem;
+  align-items: center;
+}
+
+.sky-chart {
+  width: min(100%, 26rem);
+  height: auto;
+  font-family: inherit;
+}
+
+.sky-dome {
+  fill: none;
+  stroke: var(--sky-ink);
+  stroke-width: 2;
+}
+
+.sky-ring,
+.sky-spoke,
+.sky-grid,
+.sky-row {
+  fill: none;
+  stroke: var(--sky-muted);
+  stroke-width: 0.75;
+  stroke-dasharray: 3 3;
+}
+
+.sky-row {
+  stroke-dasharray: none;
+}
+
+.sky-ring-label,
+.sky-row-label {
+  font-size: 9px;
+  fill: var(--sky-muted);
+}
+
+.sky-row-label {
+  font-size: 12px;
+  fill: var(--sky-ink);
+}
+
+.sky-cardinal {
+  font-size: 13px;
+  font-weight: 700;
+  fill: var(--sky-ink);
+}
+
+.sky-body circle {
+  fill: var(--sky-accent);
+  stroke: var(--sky-ink);
+  stroke-width: 1.25;
+}
+
+.sky-body text {
+  font-size: 11px;
+  font-weight: 600;
+  fill: var(--sky-ink);
+}
+
+.sky-timeline {
+  width: 100%;
+  max-width: 40rem;
+  height: auto;
+}
+
+.sky-mark {
+  fill: var(--sky-accent);
+  stroke: var(--sky-ink);
+  stroke-width: 1;
+}
+
+.sky-moon {
+  margin: 0;
+  display: grid;
+  justify-items: center;
+  text-align: center;
+  gap: 0.25rem;
+}
+
+.sky-moon svg {
+  width: 8rem;
+  height: 8rem;
+}
+
+.sky-moon-dark {
+  fill: var(--sky-ink);
+}
+
+.sky-moon-lit {
+  fill: var(--sky-paper);
+}
+
+.sky-moon-edge {
+  fill: none;
+  stroke: var(--sky-ink);
+  stroke-width: 1.5;
+}
+
+.sky-table {
+  border-collapse: collapse;
+  width: 100%;
+  max-width: 40rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.sky-table caption {
+  text-align: left;
+  font-weight: 600;
+  padding-bottom: 0.25rem;
+}
+
+.sky-table th,
+.sky-table td {
+  text-align: left;
+  padding: 0.2rem 0.5rem;
+  border-bottom: 1px solid var(--sky-muted);
+}
+
+.sky-legend {
+  margin: 0;
+  color: var(--sky-muted);
+}
+
+.sky-summary h4 {
+  margin: 0 0 0.25rem;
+}
+
+.sky-summary p {
+  margin: 0;
+  max-width: 60ch;
+}
