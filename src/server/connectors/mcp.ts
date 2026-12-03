@@ -3,7 +3,7 @@ import { UnauthorizedError } from '@modelcontextprotocol/sdk/client/auth.js';
 import { StreamableHTTPError } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
-import { OrganFailure, type Connection } from '../../shared/contracts';
+import { OrganFailure, type Connection, type Failure } from '../../shared/contracts';
 import { compareSchema, type SchemaExpectation } from './schema-compat';
 
 /**
@@ -48,6 +48,25 @@ export class ConnectorError extends Error {
   }
 }
 
+export function connectorFailure(err: ConnectorError, label: string, reconnectStep: string): Failure {
+  switch (err.kind) {
+    case 'unlinked':
+      return { state: 'unlinked', message: err.message, nextStep: `Link ${label} to continue.` };
+    case 'expired':
+      return { state: 'auth_expired', message: `${label} no longer accepts this connection.`, nextStep: reconnectStep };
+    case 'forbidden':
+      return { state: 'permission_missing', message: err.message, nextStep: reconnectStep };
+    case 'rate_limited':
+      return { state: 'quota', message: err.message, retryAfterMs: err.retryAfterMs, nextStep: 'Wait a minute, then try again.' };
+    case 'timeout':
+      return { state: 'timeout', message: err.message };
+    case 'invalid_result':
+      return { state: 'invalid_result', message: err.message };
+    default:
+      return { state: 'unavailable', message: err.message, nextStep: `Try ${label} again in a moment.` };
+  }
+}
+
 export interface CallResult {
   /** The tool reported failure with isError (HTTP 200, one sentence). */
   isError: boolean;
@@ -75,11 +94,15 @@ export interface ConnectorConfig {
 }
 
 const COOLDOWN_MS = 15_000;
+/** Budget for connecting plus listing tools. Organ timeouts must exceed discovery + write + read-back. */
+export const DISCOVERY_MS = 15_000;
 const CLIENT_INFO = { name: 'frankenstein', version: '0.1.0' };
 
 export class McpConnector {
   private client: Client | undefined;
   private statuses: Map<string, OperationStatus> | undefined;
+  private connecting: Promise<Client> | undefined;
+  private discovering: Promise<ReadonlyMap<string, OperationStatus>> | undefined;
   private state: 'ready' | 'expired' | 'unavailable' = 'ready';
   private unavailableUntil = 0;
 
@@ -122,12 +145,17 @@ export class McpConnector {
   }
 
   /** Initialize, list tools and compare schemas (once per connection). */
-  async discover(signal?: AbortSignal): Promise<ReadonlyMap<string, OperationStatus>> {
-    if (this.statuses) return this.statuses;
+  discover(signal?: AbortSignal): Promise<ReadonlyMap<string, OperationStatus>> {
+    if (this.statuses) return Promise.resolve(this.statuses);
+    // One discovery at a time: concurrent callers share it instead of opening two connections.
+    return (this.discovering ??= this.discoverNow(signal).finally(() => (this.discovering = undefined)));
+  }
+
+  private async discoverNow(signal?: AbortSignal): Promise<ReadonlyMap<string, OperationStatus>> {
     const client = await this.connect(signal);
     let tools: { name: string; inputSchema: unknown }[];
     try {
-      tools = (await client.listTools(undefined, { signal })).tools;
+      tools = (await client.listTools(undefined, { signal, timeout: DISCOVERY_MS })).tools;
     } catch (err) {
       throw this.failed(err, false);
     }
@@ -151,7 +179,14 @@ export class McpConnector {
    * failure when its tool is missing from the connection or its schema changed.
    */
   async require(capability: string, signal?: AbortSignal): Promise<void> {
-    const statuses = await this.discover(signal);
+    let statuses: ReadonlyMap<string, OperationStatus>;
+    try {
+      statuses = await this.discover(signal);
+    } catch (err) {
+      // A 401 at initialize, an unlinked service or a dead connection: say so with its next step.
+      if (err instanceof ConnectorError) throw new OrganFailure(connectorFailure(err, this.cfg.label, this.cfg.reconnectStep));
+      throw err;
+    }
     const s = statuses.get(capability);
     const op = this.cfg.operations.find((o) => o.capability === capability);
     if (!s || !op) throw new Error(`${capability} is not in the ${this.cfg.label} allowlist`);
@@ -175,7 +210,9 @@ export class McpConnector {
   async call(capability: string, args: Record<string, unknown>, opts: { signal?: AbortSignal; timeoutMs: number }): Promise<CallResult> {
     const op = this.cfg.operations.find((o) => o.capability === capability);
     if (!op) throw new Error(`${capability} is not in the ${this.cfg.label} allowlist`);
-    await this.require(capability, opts.signal);
+    // Reconnects can happen between prepare and send. Refuse (nothing sent) rather than throw a failure mid-write.
+    const status = (await this.discover(opts.signal)).get(capability);
+    if (status?.status !== 'enabled') throw new ConnectorError('unavailable', `${this.cfg.label} no longer offers ${op.tool} as the adapter expects.`, false);
     const client = await this.connect(opts.signal);
     let res;
     try {
@@ -202,8 +239,12 @@ export class McpConnector {
     return { isError: false, structured, text: texts[0] ?? '' };
   }
 
-  private async connect(signal?: AbortSignal): Promise<Client> {
-    if (this.client) return this.client;
+  private connect(signal?: AbortSignal): Promise<Client> {
+    if (this.client) return Promise.resolve(this.client);
+    return (this.connecting ??= this.connectNow(signal).finally(() => (this.connecting = undefined)));
+  }
+
+  private async connectNow(signal?: AbortSignal): Promise<Client> {
     const client = new Client(CLIENT_INFO, { capabilities: {} });
     client.onclose = () => {
       if (this.client === client) {
@@ -212,7 +253,7 @@ export class McpConnector {
       }
     };
     try {
-      await client.connect(this.cfg.transport(), { signal });
+      await client.connect(this.cfg.transport(), { signal, timeout: DISCOVERY_MS });
     } catch (err) {
       throw this.failed(err, false);
     }

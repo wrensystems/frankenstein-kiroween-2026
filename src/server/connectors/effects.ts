@@ -1,36 +1,40 @@
 import { createHash } from 'node:crypto';
-import type { HostContext, OrganCache, OrganResult } from '../../shared/contracts';
+import { OrganFailure, type EffectRecord, type EffectState, type OrganContext, type OrganResult } from '../../shared/contracts';
 
 /**
- * Write-once ledger for external effects.
+ * Write-once discipline for external effects, on the foundation's effects table
+ * (ctx.effects: unique per habitat and effect key, claim then update).
  *
- * Intent: the host-approved action is hashed into a stable effect key (action ID).
- * The same key never writes twice: a verified key replays its earlier result. A
- * separate payload fingerprint (same words, any turn) blocks a second write while
- * an earlier attempt is dispatched or needs review, because retrying an unknown
- * outcome can duplicate the effect.
+ * - Effect key: one logical action. Capability + the host's turn or job ID + the
+ *   payload fingerprint, so two different writes in one turn stay distinct and the
+ *   same approved write retried in that turn is the same action. The fingerprint is
+ *   also its own column.
+ * - Claim, then mark dispatched, in one synchronous stretch. SQLite is synchronous
+ *   and the table has UNIQUE (habitat, key), so a second claim cannot also win.
+ * - A claim that finds the key already there never writes again. confirmed replays
+ *   by reading the object back; anything unresolved blocks.
+ * - The same payload in a later turn is blocked while an earlier attempt is
+ *   dispatched, unknown or needs_review, because retrying an unknown outcome can
+ *   duplicate the effect.
+ * - The row keeps key, status, destination, fingerprint, remote ID and small
+ *   non-content receipts. Dream text, task text and readings are never stored.
  *
- * shortcut: rows live in the organ's dated cache because this package may not add a
- * table. A cache row is not durable by contract. Move to a real effects table, and
- * add a way for a person to resolve needs_review, when storage can change.
+ * shortcut: nothing yet resolves unknown or needs_review (scoped reconciliation read,
+ * or a person adopting or releasing it); such a payload stays blocked until the
+ * foundation adds that action.
  */
 
-export interface EffectIntent {
-  /** Stable action ID: payload fingerprint plus the turn or job that approved it. */
-  key: string;
-  /** The payload alone, so an unresolved attempt blocks the same payload on a later turn. */
-  fingerprint: string;
+export interface EffectSpec {
+  capability: string;
+  /** Exact destination, e.g. todoist:project/<id>. */
+  destination: string;
+  /** The approved payload. Hashed, never stored. */
+  payload: unknown;
 }
 
-export type EffectCheck =
-  | { kind: 'proceed' }
-  | { kind: 'replay'; result: OrganResult }
-  | { kind: 'blocked'; status: 'dispatched' | 'needs_review'; at: string; note?: string };
-
-interface Pending {
-  status: 'dispatched' | 'needs_review' | 'cleared';
-  at: string;
-  note?: string;
+export interface EffectIdentity {
+  effectKey: string;
+  fingerprint: string;
 }
 
 function canonical(v: unknown): string {
@@ -46,49 +50,107 @@ function canonical(v: unknown): string {
   return JSON.stringify(v);
 }
 
-const sha = (s: string) => createHash('sha256').update(s).digest('hex').slice(0, 32);
+const sha = (s: string) => createHash('sha256').update(s).digest('hex');
 
-export function effectIntent(capability: string, host: HostContext, args: unknown): EffectIntent {
-  const fingerprint = sha(canonical({ capability, habitat: host.habitatId, args }));
-  return { fingerprint, key: sha(`${fingerprint}|${host.turnId ?? host.jobId ?? 'no-turn'}`) };
+export function effectIdentity(spec: EffectSpec, host: { turnId?: string; jobId?: string }): EffectIdentity {
+  const fingerprint = sha(canonical({ capability: spec.capability, destination: spec.destination, payload: spec.payload }));
+  const action = host.turnId ?? host.jobId;
+  return { fingerprint, effectKey: `${spec.capability}:${action ? `${action}:` : ''}${fingerprint.slice(0, 24)}` };
 }
 
-export class EffectLedger {
+/** Moves one claimed effect along the allowed transitions. */
+export class EffectHandle {
   constructor(
-    private readonly cache: OrganCache,
-    private readonly now: () => Date,
+    private readonly ctx: OrganContext,
+    readonly effectKey: string,
   ) {}
 
-  check(intent: EffectIntent): EffectCheck {
-    const done = this.cache.get<OrganResult>(`done:${intent.key}`);
-    if (done) return { kind: 'replay', result: done.value };
-    const pending = this.cache.get<Pending>(`pending:${intent.fingerprint}`)?.value;
-    if (pending && pending.status !== 'cleared') return { kind: 'blocked', status: pending.status, at: pending.at, note: pending.note };
-    return { kind: 'proceed' };
+  /** Throws when the transition is not allowed or another caller moved it first. */
+  dispatched(): void {
+    this.ctx.effects.update(this.effectKey, { status: 'dispatched' });
   }
 
-  /** Record intent before the request leaves, so a crash mid-write is still seen as unresolved. */
-  dispatched(intent: EffectIntent): void {
-    this.set(intent, { status: 'dispatched', at: this.now().toISOString() });
+  confirmed(remoteId: string, detail?: unknown): void {
+    this.ctx.effects.update(this.effectKey, { status: 'confirmed', remoteId, detail });
   }
 
-  /** The upstream outcome is unknown or does not match. No second write until a person resolves it. */
-  needsReview(intent: EffectIntent, note: string): void {
-    this.set(intent, { status: 'needs_review', at: this.now().toISOString(), note });
+  /** The outcome is not established. Blocks a retry. */
+  unknown(reason: string, remoteId?: string): void {
+    this.ctx.effects.update(this.effectKey, { status: 'unknown', remoteId, detail: { reason: reason.slice(0, 300) } });
   }
 
-  /** The service refused before doing anything. The same intent may be tried again. */
-  rejected(intent: EffectIntent): void {
-    this.set(intent, { status: 'cleared', at: this.now().toISOString() });
+  /** Written, but what was read back does not match. A person must look. */
+  needsReview(reason: string, remoteId?: string): void {
+    this.ctx.effects.update(this.effectKey, { status: 'needs_review', remoteId, detail: { reason: reason.slice(0, 300) } });
   }
 
-  /** Written and read back equal. Replays return this result without writing. */
-  verified(intent: EffectIntent, result: OrganResult): void {
-    this.cache.put(`done:${intent.key}`, result, '');
-    this.set(intent, { status: 'cleared', at: this.now().toISOString() });
+  /** The service refused before doing anything. The same action may be tried again. */
+  released(reason: string): void {
+    this.ctx.effects.update(this.effectKey, { status: 'unknown', detail: { reason: reason.slice(0, 300) } });
+    this.ctx.effects.update(this.effectKey, { status: 'claimed', detail: { released: reason.slice(0, 300) } });
   }
+}
 
-  private set(intent: EffectIntent, p: Pending): void {
-    this.cache.put(`pending:${intent.fingerprint}`, p, '');
-  }
+export interface EffectFlow<C> {
+  /** Everything that can fail before anything is claimed: connection, discovery, read-back availability. */
+  prepare(): Promise<void>;
+  /** The effect is claimed and marked dispatched: send, interpret, read back, settle. */
+  proceed(fx: EffectHandle): Promise<OrganResult<C>>;
+  /** The key is already confirmed: answer from an independent read of the remote object. */
+  replay(remoteId: string | null): Promise<OrganResult<C>>;
+  /** An earlier attempt is unresolved: answer without writing. */
+  blocked(status: EffectState, record: EffectRecord | undefined): OrganResult<C>;
+}
+
+// shortcut: same-process single flight only; other processes rely on the table's unique key
+// and see the row as dispatched (blocked). Upgrade with a multi-process deployment.
+const inflight = new Map<string, Promise<OrganResult<any>>>();
+
+const UNRESOLVED: EffectState[] = ['dispatched', 'unknown', 'needs_review'];
+
+export function runEffect<C>(ctx: OrganContext, spec: EffectSpec, flow: EffectFlow<C>): Promise<OrganResult<C>> {
+  const id = effectIdentity(spec, ctx.host);
+  const flight = `${ctx.host.habitatId}|${id.effectKey}`;
+  const running = inflight.get(flight);
+  if (running) return running;
+
+  const p = (async (): Promise<OrganResult<C>> => {
+    await flow.prepare();
+
+    // From here to dispatched() there is no await: the claim and the move cannot interleave with another call.
+    const earlier = ctx.effects.list().find((e) => e.capability === spec.capability && e.payloadFingerprint === id.fingerprint && e.effectKey !== id.effectKey && UNRESOLVED.includes(e.status));
+    if (earlier) return flow.blocked(earlier.status, earlier);
+
+    const claim = ctx.effects.claim({
+      effectKey: id.effectKey,
+      capability: spec.capability as never,
+      destination: spec.destination,
+      payloadFingerprint: id.fingerprint,
+      turnId: ctx.host.turnId,
+      jobId: ctx.host.jobId,
+    });
+    if (!claim.claimed) {
+      if (claim.conflict) throw new OrganFailure({ state: 'invalid_arguments', message: 'This action key was already used for a different payload.' });
+      const s = claim.effect.status;
+      if (s === 'confirmed') return flow.replay(claim.effect.remoteId);
+      // claimed: an earlier attempt was released or never left, so nothing was sent. Take it over below.
+      if (s !== 'claimed') return flow.blocked(s, claim.effect);
+    }
+    const fx = new EffectHandle(ctx, id.effectKey);
+    try {
+      fx.dispatched();
+    } catch {
+      return flow.blocked('dispatched', ctx.effects.get(id.effectKey)); // another process took it first
+    }
+    return flow.proceed(fx);
+  })().finally(() => inflight.delete(flight));
+
+  inflight.set(flight, p);
+  return p;
+}
+
+/** Plain wording for a write that is held back because an earlier attempt is unresolved. */
+export function blockedMessage(status: EffectState, where: string): string {
+  const how = status === 'dispatched' ? 'was sent and has not settled' : status === 'needs_review' ? 'did not match what was approved' : 'ended with an unknown outcome';
+  return `An earlier attempt of this action ${how}. Nothing was sent again. Check the ${where} before trying again.`;
 }

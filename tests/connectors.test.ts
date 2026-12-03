@@ -6,6 +6,7 @@ import { configureConnectors, todoist, underself } from '../src/server/connector
 import type { FixtureScript } from '../src/server/connectors/fixture-transport';
 import { compareSchema } from '../src/server/connectors/schema-compat';
 import { execute } from '../src/server/executor';
+import { fixtureProvider } from '../src/server/inference/fixture';
 import { discoverOrgans } from '../src/server/registry';
 import { openStore } from '../src/server/store';
 import DreamArtifact from '../src/client/artifacts/dream';
@@ -17,14 +18,22 @@ const NOW = new Date('2026-12-03T12:00:00.000Z');
 const HEARD = 'In the dream I was teaching a heron to read a tide table beside a closed ferry office. The heron kept correcting my arithmetic.';
 const D1 = '00000000-0000-4000-8000-00000000d001';
 
-let store = openStore(':memory:');
+let store: ReturnType<typeof openStore>;
 const registry = discoverOrgans();
 
 function host(turnId = 'turn_1'): HostContext {
   return { habitatId: 'hab_test', actor: { kind: 'person', id: 'ses_test' }, turnId, deadline: new Date(NOW.getTime() + 600_000).toISOString(), budget: {} };
 }
-const run = (capability: string, args: unknown, turnId?: string) =>
-  execute({ registry, store, now: () => NOW }, { capability, args }, host(turnId));
+// effects.turn_id references turns, so a call made on behalf of a turn needs that turn to exist.
+const started = new WeakMap<object, Set<string>>();
+const run = (capability: string, args: unknown, turnId = 'turn_1') => {
+  const seen = started.get(store) ?? started.set(store, new Set()).get(store)!;
+  if (!seen.has(turnId)) {
+    store.startTurn({ id: turnId, habitatId: 'hab_test', sessionId: null, text: 'test', provider: fixtureProvider.info });
+    seen.add(turnId);
+  }
+  return execute({ registry, store, now: () => NOW }, { capability, args }, host(turnId));
+};
 
 async function configure(scripts: { underself?: FixtureScript; todoist?: FixtureScript } = {}) {
   await configureConnectors({ mode: 'fixture', now: () => NOW, scripts });
@@ -39,8 +48,14 @@ function failure(o: Outcome) {
   return o.failure;
 }
 
+function freshStore() {
+  const s = openStore(':memory:');
+  s.upsertHabitat({ id: 'hab_test', name: 'Test (fictional)', dataOrigin: 'fictional', city: 'Chicago', zone: 'America/Chicago', description: 'test' });
+  return s;
+}
+
 beforeEach(async () => {
-  store = openStore(':memory:');
+  store = freshStore();
   await configure();
 });
 afterEach(() => configureConnectors());
@@ -90,8 +105,9 @@ describe('discovery and the adapter allowlist', () => {
       },
     });
     expect(failure(await run('task.get', { taskId: 'FIXTUREtask00001' })).state).toBe('disabled');
-    // The write still works; its read-back is what got switched off, so it stays unverified.
-    expect(ok(await run('task.create', { content: 'Fixture: still works' })).content).toMatchObject({ status: 'written', readBack: 'failed' });
+    // The read-back is off, so the write is refused before anything is claimed or sent (N4).
+    expect(failure(await run('task.create', { content: 'Fixture: still works' })).state).toBe('disabled');
+    expect(store.effects('hab_test').list()).toHaveLength(0);
   });
 
   it('compares schemas on type, enum, removed properties and new required fields', () => {
@@ -170,8 +186,8 @@ describe('a normal call for each capability', () => {
     const a = ok(await run('task.create', { content: 'Fixture: once only' }, 'turn_7'));
     const b = ok(await run('task.create', { content: 'Fixture: once only' }, 'turn_7'));
     expect(log.filter((t) => t === 'add-tasks')).toHaveLength(1);
-    expect(b.content).toEqual(a.content);
-    expect(b.provenance.note).toMatch(/Replayed/);
+    expect(b.content).toMatchObject({ status: 'verified', externalId: (a.content as { externalId: string }).externalId, message: expect.stringMatching(/already created once/) });
+    expect(store.effects('hab_test').list()).toHaveLength(1);
   });
 
   it('refuses task.get for a task outside the dedicated project', async () => {
@@ -275,6 +291,86 @@ describe('ambiguous writes never write twice', () => {
     await configure({ underself: { scenarios: { record_dream: 'underself.ambiguous-write.incomplete-save' } } });
     const r = ok(await run('dream.record', { text: HEARD, date: '2026-10-20' }));
     expect(r.content).toMatchObject({ status: 'needs_review', dreamId: '00000000-0000-4000-8000-00000000d004' });
+  });
+});
+
+describe('effects ledger', () => {
+  it('two identical task.create calls at once send one add-tasks', async () => {
+    const log: string[] = [];
+    await configure({ todoist: { log } });
+    const [a, b] = await Promise.all([run('task.create', { content: 'Fixture: at once' }), run('task.create', { content: 'Fixture: at once' })]);
+    expect(log.filter((t) => t === 'add-tasks')).toHaveLength(1);
+    expect(ok(a).content).toMatchObject({ status: 'verified', externalId: 'FIXTUREtask00001' });
+    expect(ok(b).content).toMatchObject({ status: 'verified', externalId: 'FIXTUREtask00001' });
+    expect(store.effects('hab_test').list()).toHaveLength(1);
+  });
+
+  it('two identical dream.record calls at once send one record_dream', async () => {
+    const log: string[] = [];
+    await configure({ underself: { log } });
+    await Promise.all([run('dream.record', { text: HEARD }), run('dream.record', { text: HEARD })]);
+    expect(log.filter((t) => t === 'record_dream')).toHaveLength(1);
+  });
+
+  it('keeps key, status, destination, fingerprint and remote ID, and no personal text', async () => {
+    await run('task.create', { content: 'Fixture: only metadata is kept', description: 'private words' }, 'turn_9');
+    await run('dream.record', { text: HEARD }, 'turn_9');
+    const rows = store.effects('hab_test').list();
+    expect(rows.map((r) => [r.capability, r.status]).sort()).toEqual([['dream.record', 'confirmed'], ['task.create', 'confirmed']]);
+    const task = rows.find((r) => r.capability === 'task.create')!;
+    expect(task).toMatchObject({ destination: 'todoist:project/FIXTUREproj00001', remoteId: 'FIXTUREtask00001', turnId: 'turn_9' });
+    expect(task.effectKey).toContain('turn_9');
+    expect(task.payloadFingerprint).toMatch(/^[0-9a-f]{64}$/);
+    const dump = JSON.stringify(rows);
+    for (const secret of ['only metadata', 'private words', 'heron', 'tide table']) expect(dump).not.toContain(secret);
+    // Nothing personal goes to the public organ cache either.
+    const cached = store.db.prepare(`SELECT COUNT(*) AS n FROM organ_cache WHERE organ IN ('task.create','task.get','dream.record','dream.get')`).get() as { n: number };
+    expect(cached.n).toBe(0);
+  });
+
+  it('a different turn sending the same payload stays blocked while an earlier attempt is unresolved', async () => {
+    const log: string[] = [];
+    await configure({ todoist: { log } });
+    // An earlier process claimed and dispatched, then crashed. Nothing settled it.
+    const { effectIdentity } = await import('../src/server/connectors/effects');
+    const want = { content: 'Fixture: crashed mid write', description: '' };
+    const id = effectIdentity({ capability: 'task.create', destination: 'todoist:project/FIXTUREproj00001', payload: want }, { turnId: 'turn_old' });
+    store.startTurn({ id: 'turn_old', habitatId: 'hab_test', sessionId: null, text: 'old', provider: fixtureProvider.info });
+    const ledger = store.effects('hab_test');
+    ledger.claim({ effectKey: id.effectKey, capability: 'task.create', destination: 'todoist:project/FIXTUREproj00001', payloadFingerprint: id.fingerprint, turnId: 'turn_old' });
+    ledger.update(id.effectKey, { status: 'dispatched' });
+
+    const r = ok(await run('task.create', { content: want.content }, 'turn_new'));
+    expect(r.content).toMatchObject({ status: 'needs_review', readBack: 'skipped' });
+    expect(log).not.toContain('add-tasks');
+  });
+
+  it('organ timeouts exceed discovery, the write and the read-back', async () => {
+    const t = new Map((await registry.describe()).map((d) => [d.name, d.timeoutMs]));
+    expect(t.get('task.create')!).toBeGreaterThanOrEqual(60_000);
+    expect(t.get('dream.record')!).toBeGreaterThanOrEqual(60_000);
+    expect(t.get('dream.analyze')!).toBeGreaterThanOrEqual(170_000);
+    expect(t.get('dream.list')!).toBeGreaterThanOrEqual(40_000);
+  });
+});
+
+describe('failures before anything is claimed', () => {
+  it('maps a 401 at initialize through the failure mapping, with no effect row', async () => {
+    const log: string[] = [];
+    await configure({ todoist: { failInitialize: 401, log } });
+    expect(failure(await run('task.create', { content: 'Fixture: nobody home' }))).toMatchObject({ state: 'auth_expired', nextStep: expect.stringMatching(/Reconnect Todoist/) });
+    expect(store.effects('hab_test').list()).toHaveLength(0);
+    expect(log).toEqual([]);
+    await configure({ underself: { failInitialize: 401 } });
+    expect(failure(await run('dream.list', {}))).toMatchObject({ state: 'auth_expired' });
+  });
+
+  it('refuses dream.record before dispatch when dream.get (its read-back) is switched off', async () => {
+    const log: string[] = [];
+    await configure({ underself: { log, mutateTools: (tools) => tools.filter((t) => t.name !== 'get_dream') } });
+    expect(failure(await run('dream.record', { text: HEARD }))).toMatchObject({ state: 'permission_missing' });
+    expect(log).toEqual([]);
+    expect(store.effects('hab_test').list()).toHaveLength(0);
   });
 });
 

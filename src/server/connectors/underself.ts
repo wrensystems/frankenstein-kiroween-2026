@@ -8,7 +8,7 @@ import {
   type OrganContext,
   type OrganResult,
 } from '../../shared/contracts';
-import { EffectLedger, effectIntent, type EffectIntent } from './effects';
+import { EffectHandle, blockedMessage, runEffect } from './effects';
 import { readFailure, writeFailure, type WriteFailure } from './errors';
 import { McpConnector, type CallResult, type OperationSpec } from './mcp';
 import { connectorProvenance, type ConnectorEnv } from './provenance';
@@ -199,37 +199,51 @@ export class UnderSelfAdapter {
   }
 
   // Writes --------------------------------------------------------------------
+  // Each write goes through runEffect (effects.ts): connection, discovery and the
+  // read-back capability are checked first, then the effect is claimed once and
+  // written once. An unknown outcome is never sent again.
 
   /** Save a dream with analyze:false, then read it back by ID and compare. */
-  async record(a: z.infer<typeof RecordArgs>, ctx: OrganContext): Promise<OrganResult<RecordContent>> {
-    const gate = this.gate('dream.record', a, ctx);
-    if (gate.early) return gate.early as OrganResult<RecordContent>;
-    const { ledger, intent } = gate;
-    await this.connector.require('dream.record', ctx.signal);
-    ledger.dispatched(intent);
+  record(a: z.infer<typeof RecordArgs>, ctx: OrganContext): Promise<OrganResult<RecordContent>> {
+    return runEffect<RecordContent>(ctx, { capability: 'dream.record', destination: 'underself:journal', payload: a }, {
+      prepare: () => this.prepare('dream.record', ctx),
+      blocked: (status) => this.recordResult(a, undefined, 'needs_review', 'skipped', blockedMessage(status, 'UnderSelf journal')),
+      replay: async (id) => {
+        const back = id ? await this.readBack(id, ctx) : ({ kind: 'failed', reason: 'no remote ID was kept' } as const);
+        const same = back.kind === 'ok' && back.dream.text.trim() === a.text;
+        return this.recordResult(a, id ?? undefined, same ? 'verified' : 'written', same ? 'matched' : 'failed', 'This approved dream was already saved once. It was read back from UnderSelf again and nothing was sent a second time.', back.kind === 'ok' ? back.dream : undefined);
+      },
+      proceed: (fx) => this.proceedRecord(a, fx, ctx),
+    });
+  }
 
+  private async proceedRecord(a: z.infer<typeof RecordArgs>, fx: EffectHandle, ctx: OrganContext): Promise<OrganResult<RecordContent>> {
     const sent = await this.write('dream.record', { text: a.text, analyze: false, ...(a.date ? { date: a.date } : {}) }, WRITE_MS, ctx);
     if (sent.kind === 'rejected') {
-      ledger.rejected(intent);
+      fx.released(sent.failure.message);
       throw new OrganFailure(sent.failure);
     }
-    if (sent.kind === 'uncertain') return this.review(ledger, intent, a.text, a.date, undefined, sent.reason);
+    const unresolved = (why: string, id?: string, state: 'unknown' | 'needs_review' = 'unknown') => {
+      if (state === 'unknown') fx.unknown(why, id);
+      else fx.needsReview(why, id);
+      return this.recordResult(a, id, 'needs_review', 'skipped', `${why} Check your UnderSelf journal before saving this dream again; it may already be there.`);
+    };
+    if (sent.kind === 'uncertain') return unresolved(sent.reason);
 
     const up = UpRecord.safeParse(sent.structured);
-    if (!up.success) return this.review(ledger, intent, a.text, a.date, undefined, 'UnderSelf answered in a shape this adapter does not recognise.');
+    if (!up.success) return unresolved('UnderSelf answered in a shape this adapter does not recognise.');
     if (up.data.status !== 'recorded' || !up.data.dream_id) {
       const why = up.data.status === 'incomplete' ? 'UnderSelf started the dream but its text did not save.' : `UnderSelf answered "${up.data.status}" instead of "recorded".`;
-      return this.review(ledger, intent, a.text, a.date, up.data.dream_id, why);
+      return unresolved(why, up.data.dream_id, 'needs_review');
     }
 
     const id = up.data.dream_id;
     const back = await this.readBack(id, ctx);
-    const want = a.text.trim();
     let status: z.infer<typeof EffectStatus>;
     let readBack: z.infer<typeof ReadBack>;
     let message: string;
     if (back.kind === 'ok') {
-      const same = back.dream.text.trim() === want && (!a.date || back.dream.date === a.date);
+      const same = back.dream.text.trim() === a.text && (!a.date || back.dream.date === a.date);
       status = same ? 'verified' : 'needs_review';
       readBack = same ? 'matched' : 'mismatch';
       message = same ? 'Saved and read back from UnderSelf by its ID; text and date match.' : 'Saved, but the dream read back from UnderSelf differs from what was approved.';
@@ -243,65 +257,91 @@ export class UnderSelfAdapter {
       message = `UnderSelf said it saved the dream. Reading it back failed (${back.reason}), so it is not verified yet.`;
     }
     if (up.data.duplicate) message += ' UnderSelf recognised the same text from the last 10 minutes and returned that dream instead of a second one.';
+    if (status === 'verified') fx.confirmed(id, { readBack: 'matched', compared: ['text', 'date'], readAt: ctx.now().toISOString() });
+    else if (status === 'needs_review') fx.needsReview(message, id);
+    else fx.unknown(message, id); // saved but unverified: no second write before someone checks
+    return this.recordResult(a, id, status, readBack, message, back.kind === 'ok' ? back.dream : undefined, up.data.duplicate);
+  }
 
-    const result: OrganResult<RecordContent> = {
-      content: { status, dreamId: id, duplicate: up.data.duplicate, readBack, message },
-      artifacts: [this.dreamArtifact({ dreamId: id, date: back.kind === 'ok' ? back.dream.date : (a.date ?? this.today()), text: back.kind === 'ok' ? back.dream.text : a.text, reading: back.kind === 'ok' ? back.dream.reading : null }, status, message)],
+  private recordResult(
+    a: z.infer<typeof RecordArgs>,
+    id: string | undefined,
+    status: z.infer<typeof EffectStatus>,
+    readBack: z.infer<typeof ReadBack>,
+    message: string,
+    dream?: GetContent,
+    duplicate?: boolean,
+  ): OrganResult<RecordContent> {
+    return {
+      content: { status, dreamId: id, duplicate, readBack, message },
+      artifacts: [this.dreamArtifact({ dreamId: id ?? 'unconfirmed', date: dream?.date ?? a.date ?? this.today(), text: dream?.text ?? a.text, reading: dream?.reading ?? null }, status, message)],
       provenance: this.provenance(id, message),
     };
-    // Written but unverified also stays unresolved: no second write before someone checks it.
-    if (status === 'verified') ledger.verified(intent, result);
-    else ledger.needsReview(intent, message);
-    return result;
   }
 
   /** Request a reading of a saved dream, then read it back. Uses its own quota. */
-  async analyze(a: z.infer<typeof AnalyzeArgs>, ctx: OrganContext): Promise<OrganResult<AnalyzeContent>> {
-    const gate = this.gate('dream.analyze', a, ctx);
-    if (gate.early) return gate.early as OrganResult<AnalyzeContent>;
-    const { ledger, intent } = gate;
-    await this.connector.require('dream.analyze', ctx.signal);
-    ledger.dispatched(intent);
+  analyze(a: z.infer<typeof AnalyzeArgs>, ctx: OrganContext): Promise<OrganResult<AnalyzeContent>> {
+    return runEffect<AnalyzeContent>(ctx, { capability: 'dream.analyze', destination: `underself:dream/${a.dreamId}`, payload: a }, {
+      prepare: () => this.prepare('dream.analyze', ctx),
+      blocked: (status) => this.analyzeResult(a, 'needs_review', 'skipped', blockedMessage(status, 'dream in UnderSelf')),
+      replay: async () => {
+        const back = await this.readBack(a.dreamId, ctx);
+        const read = back.kind === 'ok' && back.dream.reading !== null;
+        return this.analyzeResult(a, read ? 'verified' : 'written', read ? 'matched' : 'failed', 'This reading was already requested once. The dream was read back from UnderSelf again and nothing was sent a second time.', back.kind === 'ok' ? back.dream.reading ?? undefined : undefined, back.kind === 'ok' ? back.dream : undefined);
+      },
+      proceed: (fx) => this.proceedAnalyze(a, fx, ctx),
+    });
+  }
 
+  private async proceedAnalyze(a: z.infer<typeof AnalyzeArgs>, fx: EffectHandle, ctx: OrganContext): Promise<OrganResult<AnalyzeContent>> {
     const sent = await this.write('dream.analyze', { dream_id: a.dreamId, length: a.length }, ANALYZE_MS, ctx);
     if (sent.kind === 'rejected') {
-      ledger.rejected(intent);
+      fx.released(sent.failure.message);
       throw new OrganFailure(sent.failure);
     }
-    const reviewing = (why: string): OrganResult<AnalyzeContent> => {
-      ledger.needsReview(intent, why);
-      return {
-        content: { status: 'needs_review', dreamId: a.dreamId, readBack: 'skipped', message: `${why} A reading may or may not exist; check the dream in UnderSelf before asking again.` },
-        artifacts: [],
-        provenance: this.provenance(a.dreamId, why),
-      };
+    const unresolved = (why: string) => {
+      fx.unknown(why, a.dreamId);
+      return this.analyzeResult(a, 'needs_review', 'skipped', `${why} A reading may or may not exist; check the dream in UnderSelf before asking again.`);
     };
-    if (sent.kind === 'uncertain') return reviewing(sent.reason);
+    if (sent.kind === 'uncertain') return unresolved(sent.reason);
     const up = UpAnalyze.safeParse(sent.structured);
-    if (!up.success) return reviewing('UnderSelf answered in a shape this adapter does not recognise.');
+    if (!up.success) return unresolved('UnderSelf answered in a shape this adapter does not recognise.');
     if (up.data.status !== 'analyzed' || !up.data.reading) {
       // needs_more_info and similar: the service declined to read. Nothing was written.
-      ledger.rejected(intent);
-      return {
-        content: { status: 'failed', dreamId: a.dreamId, readBack: 'skipped', message: up.data.answer ?? up.data.reason ?? `UnderSelf did not produce a reading (${up.data.status}).` },
-        artifacts: [],
-        provenance: this.provenance(a.dreamId),
-      };
+      const why = up.data.answer ?? up.data.reason ?? `UnderSelf did not produce a reading (${up.data.status}).`;
+      fx.released(why);
+      return this.analyzeResult(a, 'failed', 'skipped', why);
     }
 
     const reading = readingView(up.data.reading);
     const back = await this.readBack(a.dreamId, ctx);
     const verified = back.kind === 'ok' && back.dream.reading !== null;
-    const message = verified ? 'The reading was created and read back from UnderSelf by dream ID. It is UnderSelf\'s symbolic interpretation, not advice.' : 'UnderSelf returned a reading, but reading the dream back did not confirm it yet.';
-    const status = verified ? 'verified' : 'written';
-    const result: OrganResult<AnalyzeContent> = {
-      content: { status, dreamId: a.dreamId, reading, readBack: verified ? 'matched' : back.kind === 'ok' ? 'mismatch' : back.kind === 'not_found' ? 'not_found' : 'failed', message },
-      artifacts: back.kind === 'ok' ? [this.dreamArtifact({ ...back.dream, reading: back.dream.reading ?? reading }, status, message)] : [],
+    const message = verified ? "The reading was created and read back from UnderSelf by dream ID. It is UnderSelf's symbolic interpretation, not advice." : 'UnderSelf returned a reading, but reading the dream back did not confirm it yet.';
+    if (verified) fx.confirmed(a.dreamId, { readBack: 'matched', compared: ['reading'], readAt: ctx.now().toISOString() });
+    else fx.unknown(message, a.dreamId);
+    const readBack = verified ? 'matched' : back.kind === 'ok' ? 'mismatch' : back.kind === 'not_found' ? 'not_found' : 'failed';
+    return this.analyzeResult(a, verified ? 'verified' : 'written', readBack, message, reading, back.kind === 'ok' ? back.dream : undefined);
+  }
+
+  private analyzeResult(
+    a: z.infer<typeof AnalyzeArgs>,
+    status: z.infer<typeof EffectStatus>,
+    readBack: z.infer<typeof ReadBack>,
+    message: string,
+    reading?: z.infer<typeof ReadingView>,
+    dream?: GetContent,
+  ): OrganResult<AnalyzeContent> {
+    return {
+      content: { status, dreamId: a.dreamId, reading, readBack, message },
+      artifacts: dream ? [this.dreamArtifact({ ...dream, reading: dream.reading ?? reading ?? null }, status, message)] : [],
       provenance: this.provenance(a.dreamId, message),
     };
-    if (verified) ledger.verified(intent, result);
-    else ledger.needsReview(intent, message);
-    return result;
+  }
+
+  /** Before anything is claimed: this write, and the read that will verify it, must both be available. */
+  private async prepare(capability: string, ctx: OrganContext): Promise<void> {
+    await this.connector.require(capability, ctx.signal);
+    await this.connector.require('dream.get', ctx.signal);
   }
 
   // Internals -----------------------------------------------------------------
@@ -344,33 +384,6 @@ export class UnderSelfAdapter {
         externalId: d.dreamId,
       },
       provenance: this.provenance(d.dreamId, note),
-    };
-  }
-
-  /** Already done, or an earlier attempt is unresolved: answer without writing. */
-  private gate(capability: string, args: unknown, ctx: OrganContext): { early: OrganResult } | { early?: undefined; ledger: EffectLedger; intent: EffectIntent } {
-    const ledger = new EffectLedger(ctx.cache, ctx.now);
-    const intent = effectIntent(capability, ctx.host, args);
-    const prior = ledger.check(intent);
-    if (prior.kind === 'replay') {
-      const r = prior.result;
-      return { early: { ...r, provenance: { ...r.provenance, note: [r.provenance.note, 'Replayed: this approved action was already written once, so nothing was sent again.'].filter(Boolean).join(' ') } } };
-    }
-    if (prior.kind === 'blocked') {
-      const why = `An earlier attempt of this action ${prior.status === 'dispatched' ? 'was sent and never settled' : 'ended with an unknown outcome'} (${prior.at.slice(0, 16).replace('T', ' ')} UTC). Nothing was sent again.`;
-      const content = capability === 'dream.record' ? { status: 'needs_review', readBack: 'skipped', message: why } : { status: 'needs_review', dreamId: (args as { dreamId: string }).dreamId, readBack: 'skipped', message: why };
-      return { early: { content, artifacts: [], provenance: this.provenance(undefined, [why, prior.note].filter(Boolean).join(' ')) } };
-    }
-    return { ledger, intent };
-  }
-
-  private review(ledger: EffectLedger, intent: EffectIntent, text: string, date: string | undefined, id: string | undefined, why: string): OrganResult<RecordContent> {
-    ledger.needsReview(intent, why);
-    const message = `${why} Check your UnderSelf journal before saving this dream again; it may already be there.`;
-    return {
-      content: { status: 'needs_review', dreamId: id, readBack: 'skipped', message },
-      artifacts: [this.dreamArtifact({ dreamId: id ?? 'unconfirmed', date: date ?? this.today(), text, reading: null }, 'needs_review', message)],
-      provenance: this.provenance(id, message),
     };
   }
 

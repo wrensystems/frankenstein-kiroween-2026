@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { EffectStatus, OrganFailure, type Artifact, type Connection, type Failure, type OrganContext, type OrganResult } from '../../shared/contracts';
-import { EffectLedger, effectIntent } from './effects';
+import { EffectHandle, blockedMessage, runEffect } from './effects';
 import { readFailure, writeFailure, type WriteFailure } from './errors';
 import { McpConnector, type CallResult, type OperationSpec } from './mcp';
 import { connectorProvenance, type ConnectorEnv } from './provenance';
@@ -93,28 +93,31 @@ export class TodoistAdapter {
     if (!project) throw new OrganFailure({ state: 'unlinked', message: 'No dedicated Todoist project is chosen.', nextStep: 'Choose the dedicated Todoist project in Settings.' });
     const want = { content: a.content, description: a.description ?? '' };
 
-    const ledger = new EffectLedger(ctx.cache, ctx.now);
-    const intent = effectIntent('task.create', ctx.host, { ...want, project });
-    const prior = ledger.check(intent);
-    if (prior.kind === 'replay') {
-      const r = prior.result as OrganResult<CreateContent>;
-      return { ...r, provenance: { ...r.provenance, note: [r.provenance.note, 'Replayed: this approved task was already created once, so nothing was sent again.'].filter(Boolean).join(' ') } };
-    }
-    if (prior.kind === 'blocked') {
-      const why = `An earlier attempt to create this task ${prior.status === 'dispatched' ? 'was sent and never settled' : 'ended with an unknown outcome'}. Nothing was sent again.`;
-      return this.review(undefined, want, project, `${why} ${prior.note ?? ''}`.trim());
-    }
+    return runEffect<CreateContent>(ctx, { capability: 'task.create', destination: `todoist:project/${project}`, payload: want }, {
+      prepare: async () => {
+        // The write and the read that verifies it must both be available before anything is claimed.
+        await this.connector.require('task.create', ctx.signal);
+        await this.connector.require('task.get', ctx.signal);
+      },
+      blocked: (status) => this.createResult(undefined, want, project, 'needs_review', 'skipped', blockedMessage(status, 'dedicated Todoist project')),
+      replay: async (id) => {
+        const back = id ? await this.readBack(id, ctx) : ({ kind: 'failed', reason: 'no remote ID was kept' } as const);
+        const same = back.kind === 'ok' && sameTask(back.task, want, project);
+        return this.createResult(id ?? undefined, want, project, same ? 'verified' : 'written', same ? 'matched' : 'failed', 'This approved task was already created once. It was read back from Todoist again and nothing was sent a second time.', back.kind === 'ok' ? back.task : undefined);
+      },
+      proceed: (fx) => this.proceedCreate(want, project, fx, ctx),
+    });
+  }
 
-    await this.connector.require('task.create', ctx.signal);
-    ledger.dispatched(intent);
+  private async proceedCreate(want: { content: string; description: string }, project: string, fx: EffectHandle, ctx: OrganContext): Promise<OrganResult<CreateContent>> {
     const sent = await this.write({ tasks: [{ content: want.content, ...(want.description ? { description: want.description } : {}), projectId: project }] }, ctx);
     if (sent.kind === 'rejected') {
-      ledger.rejected(intent);
+      fx.released(sent.failure.message);
       throw new OrganFailure(sent.failure);
     }
     const unresolved = (why: string, id?: string) => {
-      ledger.needsReview(intent, why);
-      return this.review(id, want, project, why);
+      fx.unknown(why, id);
+      return this.createResult(id, want, project, 'needs_review', 'skipped', `${why} Check the dedicated Todoist project before creating this task again; it may already be there.`);
     };
     if (sent.kind === 'uncertain') return unresolved(sent.reason);
 
@@ -122,9 +125,11 @@ export class TodoistAdapter {
     if (!up.success) return unresolved('Todoist answered in a shape this adapter does not recognise.');
     if (up.data.successCount !== 1 || up.data.tasks.length !== 1) {
       const fail = up.data.failures[0];
-      if (fail && !UNREPORTED.test(fail.error)) {
-        ledger.rejected(intent);
-        throw new OrganFailure(this.failureOf(fail));
+      // Only failures with a known meaning release the action. The wording and codes are not documented.
+      if (fail && !UNREPORTED.test(fail.error) && this.knownFailure(fail)) {
+        const f = this.failureOf(fail);
+        fx.released(f.message);
+        throw new OrganFailure(f);
       }
       return unresolved(fail?.error ?? 'Todoist did not say whether the task was created.');
     }
@@ -135,7 +140,7 @@ export class TodoistAdapter {
     let readBack: z.infer<typeof ReadBack>;
     let message: string;
     if (back.kind === 'ok') {
-      const same = back.task.content === want.content && back.task.description === want.description && back.task.projectId === project && !back.task.checked;
+      const same = sameTask(back.task, want, project);
       status = same ? 'verified' : 'needs_review';
       readBack = same ? 'matched' : 'mismatch';
       message = same ? 'Created and read back from Todoist by its ID; text and project match.' : 'Created, but the task read back from Todoist differs from what was approved.';
@@ -148,15 +153,33 @@ export class TodoistAdapter {
       readBack = 'failed';
       message = `Todoist said it created the task. Reading it back failed (${back.reason}), so it is not verified yet.`;
     }
+    if (status === 'verified') fx.confirmed(created.id, { readBack: 'matched', compared: ['content', 'description', 'projectId', 'checked'], readAt: ctx.now().toISOString() });
+    else if (status === 'needs_review') fx.needsReview(message, created.id);
+    else fx.unknown(message, created.id);
     const task = back.kind === 'ok' ? back.task : { id: created.id, content: created.content, description: created.description, projectId: created.projectId, checked: created.checked };
-    const result: OrganResult<CreateContent> = {
-      content: { status, externalId: created.id, readBack, message, task },
-      artifacts: [this.taskArtifact(task, status, message)],
-      provenance: this.provenance(created.id, message),
+    return this.createResult(created.id, want, project, status, readBack, message, task);
+  }
+
+  private createResult(
+    id: string | undefined,
+    want: { content: string; description: string },
+    project: string,
+    status: z.infer<typeof EffectStatus>,
+    readBack: z.infer<typeof ReadBack>,
+    message: string,
+    task?: TaskView,
+  ): OrganResult<CreateContent> {
+    const shown = task ?? { id: id ?? 'unconfirmed', content: want.content, description: want.description, projectId: project, checked: false };
+    return {
+      content: { status, externalId: id, readBack, message, task: task ?? undefined },
+      artifacts: [this.taskArtifact(shown, status, message)],
+      provenance: this.provenance(id, message),
     };
-    if (status === 'verified') ledger.verified(intent, result);
-    else ledger.needsReview(intent, message);
-    return result;
+  }
+
+  /** A failure whose meaning is known, so it is safe to say nothing was created. */
+  private knownFailure(f: { error: string; code?: string; retryAfterSeconds?: number }): boolean {
+    return f.retryAfterSeconds !== undefined || f.code === 'PROJECT_NOT_FOUND' || /not found|do not have access/i.test(f.error);
   }
 
   /** Read one task by ID, only inside the dedicated project. */
@@ -192,16 +215,6 @@ export class TodoistAdapter {
         externalId: t.id,
       },
       provenance: this.provenance(t.id, note),
-    };
-  }
-
-  private review(id: string | undefined, want: { content: string; description: string }, project: string, why: string): OrganResult<CreateContent> {
-    const message = `${why} Check the dedicated Todoist project before creating this task again; it may already be there.`;
-    const task = { id: id ?? 'unconfirmed', content: want.content, description: want.description, projectId: project, checked: false };
-    return {
-      content: { status: 'needs_review', externalId: id, readBack: 'skipped', message },
-      artifacts: [this.taskArtifact(task, 'needs_review', message)],
-      provenance: this.provenance(id, message),
     };
   }
 
@@ -254,4 +267,8 @@ export class TodoistAdapter {
       return { kind: 'failed', reason: (err as Error).message };
     }
   }
+}
+
+function sameTask(t: TaskView, want: { content: string; description: string }, project: string): boolean {
+  return t.content === want.content && t.description === want.description && t.projectId === project && !t.checked;
 }

@@ -42,6 +42,8 @@ export interface FixtureScript {
   toolsList?: string;
   /** Edit the listed tools to rehearse an upstream schema change. */
   mutateTools?: (tools: Json[]) => Json[];
+  /** Answer initialize with this HTTP status instead of a result (e.g. 401 for an expired grant). */
+  failInitialize?: number;
   /** Receives the tool name of every tools/call that reaches the fake service. */
   log?: string[];
 }
@@ -101,6 +103,7 @@ export class FixtureTransport implements Transport {
 
   private handle(method: string, params: Json): { result: Json } | { error: Json } | 'drop' {
     if (method === 'initialize') {
+      if (this.script.failInitialize) throw new StreamableHTTPError(this.script.failInitialize, 'Error POSTing to endpoint: fixture initialize failure');
       return { result: clone(fixtureById(`${this.service}.initialize.normal`).exchanges[0]!.response!.body!.result) };
     }
     if (method === 'ping') return { result: {} };
