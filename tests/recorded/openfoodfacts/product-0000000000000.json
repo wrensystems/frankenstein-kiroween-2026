@@ -1,0 +1,19 @@
+{
+  "request": "https://world.openfoodfacts.org/api/v2/product/0000000000000.json?fields=code,product_name,brands,quantity,serving_size,serving_quantity,nutrition_data_per,nutriments",
+  "retrievedAt": "2026-12-03T21:25:45.670Z",
+  "status": 200,
+  "rights": {
+    "source": "Open Food Facts",
+    "license": "ODbL-1.0 (database); individual contents DbCL-1.0",
+    "licenseUrl": "https://opendatacommons.org/licenses/odbl/1-0/",
+    "credit": "Open Food Facts contributors"
+  },
+  "illustrative": [
+    "nutriments filtered to the keys food.lookup reads"
+  ],
+  "response": {
+    "code": "00000000",
+    "status": 0,
+    "status_verbose": "no code or invalid code"
+  }
+}

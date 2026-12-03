@@ -1,0 +1,50 @@
+{
+  "request": "https://world.openfoodfacts.org/api/v2/product/3017624010701.json?fields=code,product_name,brands,quantity,serving_size,serving_quantity,nutrition_data_per,nutriments",
+  "retrievedAt": "2026-12-03T21:25:45.366Z",
+  "status": 200,
+  "rights": {
+    "source": "Open Food Facts",
+    "license": "ODbL-1.0 (database); individual contents DbCL-1.0",
+    "licenseUrl": "https://opendatacommons.org/licenses/odbl/1-0/",
+    "credit": "Open Food Facts contributors"
+  },
+  "illustrative": [
+    "nutriments filtered to the keys food.lookup reads"
+  ],
+  "response": {
+    "code": "3017624010701",
+    "product": {
+      "brands": "Ferrero",
+      "code": "3017624010701",
+      "nutriments": {
+        "carbohydrates_100g": 57.5,
+        "carbohydrates_unit": "g",
+        "energy-kcal_100g": 539,
+        "energy-kcal_unit": "kcal",
+        "energy-kj_100g": 2228,
+        "energy-kj_unit": "kJ",
+        "fat_100g": 30.9,
+        "fat_unit": "g",
+        "proteins_100g": 6.3,
+        "proteins_unit": "g",
+        "salt_100g": 0.1075,
+        "salt_unit": "g",
+        "saturated-fat_100g": 10.6,
+        "saturated-fat_unit": "g",
+        "sodium_100g": 0.043,
+        "sodium_unit": "g",
+        "sugars_100g": 56.3,
+        "sugars_unit": "g"
+      },
+      "nutrition_data": "on",
+      "nutrition_data_per": "100g",
+      "nutrition_data_prepared_per": "100g",
+      "product_name": "Nutella",
+      "product_quantity": 400,
+      "product_quantity_unit": "g",
+      "quantity": "400.0 g"
+    },
+    "status": 1,
+    "status_verbose": "product found"
+  }
+}
