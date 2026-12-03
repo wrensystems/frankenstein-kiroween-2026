@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ExhibitSaveRequest, SessionInfo, StoredArtifact, TurnRequest } from '../shared/contracts';
 import { fetchSession, listExhibits, resetHabitat, saveExhibit, selectHabitat } from './api';
+import { listArtifacts } from './cognition/calls';
+import { Invitations } from './cognition/Invitations';
+import { MemorySheet } from './cognition/MemorySheet';
+import { inQuietHours, visibleInvitations } from './cognition/quiet';
+import { useBackground } from './cognition/useBackground';
 import { approve, needsApproval, previewApproval } from './encounter/approvals';
 import { freeTextArg } from './encounter/tools';
 import { Encounter } from './encounter/Encounter';
@@ -8,7 +13,7 @@ import { Arrival } from './encounter/Arrival';
 import { Composer, type QuickTool } from './encounter/Composer';
 import { Presence } from './encounter/Presence';
 import { ActionsContext, type EncounterActions } from './encounter/actions';
-import { posture, type Entry } from './encounter/state';
+import { doingLine, posture, type Entry } from './encounter/state';
 import { useEncounter } from './encounter/useEncounter';
 import { HabitatSheet } from './habitat/HabitatSheet';
 import { Shelf, type ShelfStatus } from './shelf/Shelf';
@@ -25,12 +30,12 @@ import './theme/base.css';
 export function App() {
   const [session, setSession] = useState<SessionInfo>();
   const [error, setError] = useState<string>();
-  const { state, run, stop, reopen, reload, notify, holdForApproval, setApproval } = useEncounter();
+  const { state, run, stop, reopen, reload, notify, holdForApproval, setApproval, seeJobs, bringBack, say } = useEncounter();
   const [draft, setDraft] = useState('');
   const [focused, setFocused] = useState(false);
   const [attachments, setAttachments] = useState<StoredArtifact[]>([]);
   const [trayOpen, setTrayOpen] = useState(false);
-  const [sheet, setSheet] = useState<'none' | 'can' | 'shelf' | 'where'>('none');
+  const [sheet, setSheet] = useState<'none' | 'can' | 'shelf' | 'where' | 'memory'>('none');
   const [exhibits, setExhibits] = useState<StoredArtifact[]>([]);
   const [shelfStatus, setShelfStatus] = useState<ShelfStatus>('loading');
   const [kept, setKept] = useState<ReadonlySet<string>>(new Set());
@@ -40,6 +45,25 @@ export function App() {
   useEffect(() => {
     fetchSession().then(setSession, (e: Error) => setError(e.message));
   }, []);
+
+  // Invitations and background jobs arrive while the person is not typing.
+  const background = useBackground(session?.habitat.id ?? '', seeJobs);
+  // A job that finished brings what it produced back into the conversation.
+  const fetched = useRef(new Set<string>());
+  useEffect(() => {
+    const todo = state.returnedJobs.filter((id) => !fetched.current.has(id));
+    if (!todo.length) return;
+    for (const id of todo) fetched.current.add(id);
+    listArtifacts().then(
+      ({ artifacts }) => {
+        for (const stored of artifacts) {
+          const a = stored.artifact;
+          if (a.kind === 'research' && a.payload.jobId && todo.includes(a.payload.jobId)) bringBack(stored);
+        }
+      },
+      () => undefined,
+    );
+  }, [state.returnedJobs, bringBack]);
 
   const loadShelf = useCallback(() => {
     setShelfStatus('loading');
@@ -106,8 +130,19 @@ export function App() {
       return;
     }
     setApproval(entry.id, 'approved');
-    await run(entry.request, { echo: false });
+    // A proposal is a preview: the turn that made it does not wait. The approved request runs as its own
+    // turn, as soon as any turn still finishing has ended.
+    if (state.busy) queued.current = entry.request;
+    else await run(entry.request, { echo: false });
   }
+
+  const queued = useRef<TurnRequest>(undefined);
+  useEffect(() => {
+    if (state.busy || !queued.current) return;
+    const request = queued.current;
+    queued.current = undefined;
+    void run(request, { echo: false });
+  }, [state.busy, run]);
 
   async function send(turn: TurnRequest, opts: { echo?: boolean; fromDraft?: boolean } = {}) {
     const files = opts.fromDraft ? attachments : [];
@@ -123,6 +158,10 @@ export function App() {
       busy: state.busy,
       keptIds: kept,
       invoke: (capability, args, text) => void invoke(capability, args, text),
+      bringQuestion: (question) => {
+        say(question);
+        inputRef.current?.focus();
+      },
       saveExhibit: async (req: ExhibitSaveRequest) => {
         const stored = await saveExhibit(req);
         setKept((k) => new Set([...k, ...req.artifactIds]));
@@ -132,7 +171,7 @@ export function App() {
         return stored;
       },
     }),
-    [invoke, state.busy, kept],
+    [invoke, say, state.busy, kept],
   );
 
   if (error)
@@ -180,6 +219,9 @@ export function App() {
             <button type="button" className="btn btn--quiet" aria-haspopup="dialog" onClick={() => setSheet('can')}>
               What can we do?
             </button>
+            <button type="button" className="btn btn--ghost" aria-haspopup="dialog" onClick={() => setSheet('memory')}>
+              What I remember
+            </button>
             <button type="button" className="btn btn--ghost" aria-haspopup="dialog" onClick={() => setSheet('shelf')}>
               Kept{shelfStatus === 'ready' ? ` (${exhibits.length})` : ''}
             </button>
@@ -187,7 +229,7 @@ export function App() {
         </header>
 
         <main className="encounter" id="encounter">
-          <Presence phase={phase} provider={provider} />
+          <Presence phase={phase} provider={provider} doing={doingLine(state, titleOf)} spendKey={state.busy ? -1 : state.seq} />
           <Encounter
             entries={state.entries}
             busy={state.busy}
@@ -197,6 +239,27 @@ export function App() {
             onRetry={retry}
             onApprove={(entry) => void approveAndRun(entry)}
             onDecline={(entry) => setApproval(entry.id, 'declined')}
+            tail={
+              <Invitations
+                invitations={visibleInvitations(background.invitations, new Date())}
+                quiet={background.quiet}
+                inQuiet={inQuietHours(background.quiet, session.habitat.zone, new Date())}
+                onAnswered={(answer, invitation) => {
+                  // Taking an invitation up brings its question into the conversation and hands the person the box.
+                  if (answer === 'accepted') {
+                    say(invitation.question);
+                    inputRef.current?.focus();
+                  }
+                }}
+                onSettled={(id) => {
+                  // Focus on the leaving card would drop to the page; hand it to the message box instead.
+                  const here = document.activeElement;
+                  const lost = !here || here === document.body || !!here.closest('.invites');
+                  background.settle(id);
+                  if (lost) window.setTimeout(() => inputRef.current?.focus(), 0);
+                }}
+              />
+            }
             arrival={
               state.loaded ? (
                 <Arrival
@@ -287,6 +350,7 @@ export function App() {
             await Promise.all([reload(), loadShelf()]);
           }}
         />
+        <MemorySheet open={sheet === 'memory'} onClose={() => setSheet('none')} />
         <Shelf
           open={sheet === 'shelf'}
           onClose={() => setSheet('none')}

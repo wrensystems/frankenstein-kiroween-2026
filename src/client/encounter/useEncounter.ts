@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useReducer, useRef } from 'react';
-import type { ApprovalRecord, StoredArtifact, TurnRequest } from '../../shared/contracts';
-import { fetchEncounter, sendTurn } from '../api';
+import type { ApprovalRecord, StoredArtifact, TurnRequest, WorkUpdate } from '../../shared/contracts';
+import { fetchEncounter, sendTurn, stopTurn } from '../api';
 import { initialState, reduce } from './state';
 
 /** How long the creature stays in its speaking pose after the last word. */
@@ -16,6 +16,8 @@ export type RunResult = 'ok' | 'failed' | 'stopped';
 export function useEncounter() {
   const [state, dispatch] = useReducer(reduce, initialState);
   const abortRef = useRef<AbortController | null>(null);
+  const stateRef = useRef(state);
+  stateRef.current = state;
 
   /** Clear the table and replay what the server holds for the current habitat. No inference runs. */
   const reload = useCallback(async () => {
@@ -42,13 +44,15 @@ export function useEncounter() {
     abortRef.current = ac;
     dispatch({ type: 'sent', turn, echo: opts.echo ?? true, attachments: opts.attachments ?? [] });
     let failed = false;
+    let cancelled = false;
     try {
       for await (const event of sendTurn(turn, ac.signal)) {
         if (event.type === 'tool.failed' || event.type === 'turn.failed') failed = true;
+        if (event.type === 'turn.cancelled') cancelled = true;
         dispatch({ type: 'event', event });
       }
       dispatch({ type: 'ended' });
-      return failed ? 'failed' : 'ok';
+      return cancelled ? 'stopped' : failed ? 'failed' : 'ok';
     } catch (e) {
       if (ac.signal.aborted) {
         dispatch({ type: 'aborted' });
@@ -64,9 +68,19 @@ export function useEncounter() {
     }
   }, []);
 
-  const stop = useCallback(() => abortRef.current?.abort(), []);
+  /** Stop the running turn: the server is asked first so it stops the paid call, then the local reader is dropped (api.ts). */
+  const stop = useCallback(() => {
+    const ac = abortRef.current;
+    if (!ac) return;
+    dispatch({ type: 'stopping' });
+    void stopTurn(stateRef.current.turnId, ac);
+  }, []);
   const reopen = useCallback((stored: StoredArtifact) => dispatch({ type: 'reopen', stored }), []);
   const notify = useCallback((text: string) => dispatch({ type: 'notice', text }), []);
+  /** Background jobs seen by polling, and what they produced. */
+  const seeJobs = useCallback((jobs: WorkUpdate[]) => dispatch({ type: 'jobs', jobs }), []);
+  const say = useCallback((text: string) => dispatch({ type: 'said', text }), []);
+  const bringBack = useCallback((stored: StoredArtifact) => dispatch({ type: 'workArtifact', stored }), []);
   const holdForApproval = useCallback((record: ApprovalRecord, request: TurnRequest) => dispatch({ type: 'approval', record, request }), []);
   const setApproval = useCallback(
     (id: string, status: 'pending' | 'working' | 'approved' | 'declined' | 'failed', error?: string) =>
@@ -74,5 +88,5 @@ export function useEncounter() {
     [],
   );
 
-  return { state, run, stop, reopen, reload, notify, holdForApproval, setApproval };
+  return { state, run, stop, reopen, reload, notify, holdForApproval, setApproval, seeJobs, bringBack, say };
 }

@@ -2,7 +2,9 @@ import { useId, useState, type FormEvent } from 'react';
 import { ArtifactView } from '../artifacts/registry';
 import { SaveForm } from '../components/SaveForm';
 import { OriginContext, useActions } from './actions';
+import { ReceiptNote } from './Outcomes';
 import { searchKey, type SpreadItem } from './state';
+import type { Receipt } from '../../shared/contracts';
 
 /** "query" is a search; any other text argument is named as it is, e.g. "Change the seed". */
 const changeLabel = (key: string) => (key === 'query' ? 'Change the search' : `Change the ${key.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase()}`);
@@ -52,12 +54,12 @@ function Refine({ capability, args, title }: { capability: string; args: unknown
  * Artifacts that arrived together sit together, largest first-class surface of
  * the exchange. The footer holds what applies to the whole call.
  */
-export function Spread({ items, titleOf }: { items: SpreadItem[]; titleOf(capability: string): string }) {
+export function Spread({ items, receipts = [], titleOf }: { items: SpreadItem[]; receipts?: Receipt[]; titleOf(capability: string): string }) {
   const first = items[0]!;
   const images = items.filter((i) => i.stored.artifact.kind === 'image');
   const fromTurn = first.origin === 'turn';
   const label =
-    first.origin === 'person' ? 'You showed me' : first.origin === 'shelf' ? 'From your shelf' : undefined;
+    first.origin === 'person' ? 'You showed me' : first.origin === 'shelf' ? 'From your shelf' : first.origin === 'work' ? 'Back from the background' : undefined;
 
   return (
     <section className="spread" aria-label={label ?? `Found: ${items.map((i) => i.stored.artifact.title).join(', ')}`}>
@@ -66,6 +68,9 @@ export function Spread({ items, titleOf }: { items: SpreadItem[]; titleOf(capabi
         <OriginContext.Provider key={item.id} value={{ capability: item.capability, args: item.args, origin: item.origin }}>
           <ArtifactView stored={item.stored} />
         </OriginContext.Provider>
+      ))}
+      {receipts.map((r) => (
+        <ReceiptNote key={r.effectKey} receipt={r} title={first.stored.artifact.title} />
       ))}
       {fromTurn && first.capability ? (
         <footer className="spread__footer">
