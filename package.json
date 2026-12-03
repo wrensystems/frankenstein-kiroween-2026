@@ -16,7 +16,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "vitest run",
     "start": "node dist/server/main.js",
-    "smoke:aic": "tsx scripts/smoke-live-aic.ts"
+    "smoke:museum": "tsx scripts/smoke-live-museum.ts"
   },
   "dependencies": {
     "@fastify/multipart": "10.1.9",

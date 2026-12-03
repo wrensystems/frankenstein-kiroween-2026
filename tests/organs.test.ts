@@ -1,0 +1,115 @@
+import { describe, expect, it } from 'vitest';
+import { z } from 'zod';
+import { Artifact, OrganResult, type Organ } from '../src/shared/contracts';
+import { execute } from '../src/server/executor';
+import { Registry, discoverOrgans } from '../src/server/registry';
+import { openStore } from '../src/server/store';
+import { AIC_RECORDED_AT, host, offlineFetch, recordedFetch } from './helpers/recorded';
+
+describe('organ registry contract', () => {
+  it('discovers every organ folder and each description validates', async () => {
+    const registry = discoverOrgans();
+    expect(registry.names()).toContain('museum.find');
+    const described = await registry.describe(); // OrganDescription.parse runs inside
+    for (const d of described) {
+      expect(d.timeoutMs).toBeGreaterThan(0);
+      expect(d.argsSchema.type).toBe('object');
+      if (d.connection.state !== 'ready') expect(d.connection.nextStep).toBeTruthy();
+    }
+  });
+
+  it('rejects duplicate capability names', () => {
+    const o = { name: 'x.find', timeoutMs: 1, run: async () => ({}) } as unknown as Organ;
+    expect(() => new Registry([o, o])).toThrow(/Duplicate/);
+  });
+
+  it('times out a slow organ', async () => {
+    const slow: Organ<{ q: string }, null> = {
+      name: 'slow.read', title: 'Slow', description: 'slow', effect: 'read', args: z.object({ q: z.string() }), result: z.null(),
+      allowedTargets: [], requiredGrants: [], dataClasses: [], timeoutMs: 20, artifactKinds: [],
+      connection: () => ({ state: 'ready' }),
+      run: () => new Promise(() => {}),
+    };
+    const out = await execute({ registry: new Registry([slow]), store: openStore(':memory:') }, { capability: 'slow.read', args: { q: 'x' } }, host(new Date()));
+    expect(out).toMatchObject({ ok: false, failure: { state: 'timeout' } });
+  });
+
+  it('refuses an organ that is not ready, with its next step', async () => {
+    const unlinked: Organ<object, null> = {
+      name: 'task.create', title: 'Tasks', description: 't', effect: 'write', args: z.object({}), result: z.null(),
+      allowedTargets: [], requiredGrants: ['tasks.write'], dataClasses: ['habitat_text'], timeoutMs: 100, artifactKinds: ['task'],
+      connection: () => ({ state: 'unlinked', nextStep: 'Link the task service in Settings.' }),
+      run: async () => { throw new Error('must not run'); },
+    };
+    const out = await execute({ registry: new Registry([unlinked]), store: openStore(':memory:') }, { capability: 'task.create', args: {} }, host(new Date()));
+    expect(out).toMatchObject({ ok: false, failure: { state: 'unlinked', nextStep: 'Link the task service in Settings.' } });
+  });
+});
+
+describe('museum.find (recorded Met and AIC responses)', () => {
+  const deps = () => ({ registry: discoverOrgans(), store: openStore(':memory:'), fetch: recordedFetch });
+
+  it('returns credited, source-labelled images: Met embeds, AIC links out', async () => {
+    const out = await execute(deps(), { capability: 'museum.find', args: { query: 'owl' } }, host(new Date()));
+    expect(out.ok).toBe(true);
+    if (!out.ok) return;
+    expect(OrganResult.safeParse(out.result).success).toBe(true);
+    const met = out.result.artifacts.filter((a) => a.provenance.source.name === 'The Metropolitan Museum of Art');
+    expect(met.length).toBe(2);
+    for (const a of met) {
+      expect(Artifact.parse(a).kind).toBe('image');
+      if (a.kind !== 'image') continue;
+      expect(a.payload.embed).toBe('direct');
+      expect(a.payload.image.url).toMatch(/^https:\/\/images\.metmuseum\.org\//);
+      expect(a.provenance.rights).toMatchObject({ status: 'public_domain', license: 'CC0-1.0' });
+      expect(a.provenance.rights.credit).toContain('The Metropolitan Museum of Art');
+      expect(a.provenance.execution).toBe('live');
+    }
+  });
+
+  it('marks AIC images link_out and keeps the credited record', async () => {
+    const out = await execute(deps(), { capability: 'museum.find', args: { query: 'lantern', collections: ['aic'] } }, host(new Date()));
+    expect(out.ok).toBe(true);
+    if (!out.ok) return;
+    const first = out.result.artifacts[0]!;
+    expect(first.provenance.source.name).toBe('Art Institute of Chicago');
+    expect(first.provenance.source.url).toBe(`https://www.artic.edu/artworks/${first.provenance.source.upstreamId}`);
+    expect(first.provenance.rights.credit).toContain('The Art Institute of Chicago');
+    if (first.kind === 'image') expect(first.payload.embed).toBe('link_out');
+  });
+
+  it('gives a different result for a different query', async () => {
+    const d = deps();
+    const a = await execute(d, { capability: 'museum.find', args: { query: 'owl' } }, host(new Date()));
+    const b = await execute(d, { capability: 'museum.find', args: { query: 'lantern' } }, host(new Date()));
+    if (!a.ok || !b.ok) throw new Error('expected both to succeed');
+    expect(a.result.artifacts.map((x) => x.title)).not.toEqual(b.result.artifacts.map((x) => x.title));
+  });
+
+  it('falls back per collection to the dated cache when offline', async () => {
+    const store = openStore(':memory:', () => new Date(AIC_RECORDED_AT));
+    const registry = discoverOrgans();
+    await execute({ registry, store, fetch: recordedFetch }, { capability: 'museum.find', args: { query: 'lantern', collections: ['aic'] } }, host(new Date()));
+    const later = () => new Date('2026-12-10T12:00:00.000Z');
+    const out = await execute({ registry, store, now: later, fetch: offlineFetch }, { capability: 'museum.find', args: { query: 'portico at dusk' } }, host(later()));
+    if (!out.ok) throw new Error(out.failure.message);
+    expect(out.result.provenance.execution).toBe('cache');
+    const sources = out.result.content as { sources: { collection: string; execution: string }[] };
+    expect(sources.sources).toEqual(expect.arrayContaining([
+      expect.objectContaining({ collection: 'aic', execution: 'cache' }),
+      expect.objectContaining({ collection: 'met', execution: 'failed' }),
+    ]));
+    const a = out.result.artifacts[0]!;
+    expect(a.provenance.execution).toBe('cache');
+    expect(a.provenance.asOf).toBe(new Date(AIC_RECORDED_AT).toISOString());
+    expect(a.provenance.note).toMatch(/closest cached search "lantern"/);
+  });
+
+  it('returns actionable failures', async () => {
+    const registry = discoverOrgans();
+    const store = openStore(':memory:');
+    expect(await execute({ registry, store }, { capability: 'museum.find', args: { query: '' } }, host(new Date()))).toMatchObject({ ok: false, failure: { state: 'invalid_arguments' } });
+    expect(await execute({ registry, store, fetch: offlineFetch }, { capability: 'museum.find', args: { query: 'lantern' } }, host(new Date()))).toMatchObject({ ok: false, failure: { state: 'unavailable' } });
+    expect(await execute({ registry, store }, { capability: 'museum.nothing', args: {} }, host(new Date()))).toMatchObject({ ok: false, failure: { state: 'unknown_capability' } });
+  });
+});

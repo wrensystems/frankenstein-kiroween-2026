@@ -170,8 +170,11 @@ export const ExhibitPayload = z.object({
     z.object({
       title: z.string(),
       image: ImageRef,
+      embed: z.enum(['direct', 'link_out']).default('direct'),
       credit: z.string(),
       source: SourceIdentity,
+      /** The stored image artifact this item was copied from. */
+      sourceArtifactId: Id.optional(),
       note: z.string().optional(),
     }),
   ),
@@ -549,6 +552,26 @@ export const SessionInfo = z.object({
   organs: z.array(OrganDescription),
 });
 export type SessionInfo = z.infer<typeof SessionInfo>;
+
+/**
+ * A synthetic habitat file: fixtures/habitats/<name>.json. `history` entries are
+ * seeded as habitat artifacts dated at `at` (data origin fictional, execution
+ * local), and reseeded on reset. Stable `key`s make seeding idempotent.
+ */
+export const HabitatFixture = HabitatSummary.extend({
+  history: z
+    .array(
+      z.object({
+        key: Id,
+        at: IsoTime,
+        kind: ArtifactKind,
+        title: z.string(),
+        payload: z.unknown(),
+      }),
+    )
+    .default([]),
+});
+export type HabitatFixture = z.infer<typeof HabitatFixture>;
 
 /** POST /api/session/habitat: bind this session to another synthetic habitat. */
 export const SelectHabitatRequest = z.object({ habitatId: Id });

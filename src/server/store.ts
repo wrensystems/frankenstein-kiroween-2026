@@ -2,10 +2,14 @@ import Database from 'better-sqlite3';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
+import type { z } from 'zod';
 import {
   Artifact,
   HabitatSummary,
   StoredArtifact,
+  TurnRecord,
+  type ExhibitPayload,
+  type ExhibitSaveRequest,
   type CacheEntry,
   type Failure,
   type OrganCache,
@@ -167,28 +171,158 @@ export class Store {
 
   insertArtifact(
     input: Artifact,
-    where: { habitatId: string; turnId?: string | null; toolCallId?: string | null; at?: string },
+    where: { habitatId: string; turnId?: string | null; toolCallId?: string | null; at?: string; seedKey?: string },
   ): StoredArtifact {
     // The store owns artifact identity: the same upstream object can appear in many turns.
     const a = Artifact.parse({ ...input, id: `art_${randomUUID()}` });
     const at = where.at ?? this.iso();
     this.db
       .prepare(
-        `INSERT INTO artifacts (id, habitat_id, turn_id, tool_call_id, kind, title, payload_json, provenance_json, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO artifacts (id, habitat_id, turn_id, tool_call_id, kind, title, payload_json, provenance_json, created_at, seed_key)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(a.id, where.habitatId, where.turnId ?? null, where.toolCallId ?? null, a.kind, a.title, JSON.stringify(a.payload), JSON.stringify(a.provenance), at);
+      .run(a.id, where.habitatId, where.turnId ?? null, where.toolCallId ?? null, a.kind, a.title, JSON.stringify(a.payload), JSON.stringify(a.provenance), at, where.seedKey ?? null);
     return { artifact: a, habitatId: where.habitatId, turnId: where.turnId ?? null, createdAt: at };
   }
 
-  listArtifacts(habitatId: string, limit = 50): StoredArtifact[] {
+  hasSeed(habitatId: string, seedKey: string): boolean {
+    return !!this.db.prepare(`SELECT 1 FROM artifacts WHERE habitat_id = ? AND seed_key = ?`).get(habitatId, seedKey);
+  }
+
+  listArtifacts(habitatId: string, opts: { limit?: number; kind?: string } = {}): StoredArtifact[] {
     const rows = this.db
       .prepare(
         `SELECT id, kind, title, payload_json, provenance_json, habitat_id, turn_id, created_at
-         FROM artifacts WHERE habitat_id = ? ORDER BY created_at DESC LIMIT ?`,
+         FROM artifacts WHERE habitat_id = ? AND (? IS NULL OR kind = ?) ORDER BY created_at DESC, rowid DESC LIMIT ?`,
       )
-      .all(habitatId, limit) as ArtifactRow[];
+      .all(habitatId, opts.kind ?? null, opts.kind ?? null, opts.limit ?? 50) as ArtifactRow[];
     return rows.map(rowToStored);
+  }
+
+  // --- encounter history (replay without inference) -------------------------
+
+  getTurnRecord(habitatId: string, turnId: string): TurnRecord | undefined {
+    const t = this.db
+      .prepare(`SELECT id, habitat_id, status, provider_json, created_at, completed_at FROM turns WHERE habitat_id = ? AND id = ?`)
+      .get(habitatId, turnId) as TurnRow | undefined;
+    return t ? this.toTurnRecord(t) : undefined;
+  }
+
+  /** Most recent `limit` turns, returned oldest first. */
+  listTurnRecords(habitatId: string, limit = 50): TurnRecord[] {
+    const rows = this.db
+      .prepare(
+        `SELECT id, habitat_id, status, provider_json, created_at, completed_at FROM turns
+         WHERE habitat_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?`,
+      )
+      .all(habitatId, limit) as TurnRow[];
+    return rows.reverse().map((t) => this.toTurnRecord(t));
+  }
+
+  private toTurnRecord(t: TurnRow): TurnRecord {
+    const messages = this.db
+      .prepare(`SELECT role, text, created_at AS at FROM turn_messages WHERE turn_id = ? ORDER BY id`)
+      .all(t.id);
+    const calls = (
+      this.db
+        .prepare(
+          `SELECT id, capability, args_json, status, provenance_json, failure_json, started_at, completed_at
+           FROM tool_calls WHERE turn_id = ? ORDER BY started_at, rowid`,
+        )
+        .all(t.id) as { id: string; capability: string; args_json: string; status: string; provenance_json: string | null; failure_json: string | null; started_at: string; completed_at: string | null }[]
+    ).map((c) => ({
+      id: c.id,
+      capability: c.capability,
+      args: JSON.parse(c.args_json),
+      status: c.status,
+      provenance: c.provenance_json ? JSON.parse(c.provenance_json) : null,
+      failure: c.failure_json ? JSON.parse(c.failure_json) : null,
+      startedAt: c.started_at,
+      completedAt: c.completed_at,
+    }));
+    const artifacts = (
+      this.db
+        .prepare(
+          `SELECT id, kind, title, payload_json, provenance_json, habitat_id, turn_id, created_at
+           FROM artifacts WHERE turn_id = ? ORDER BY created_at, rowid`,
+        )
+        .all(t.id) as ArtifactRow[]
+    ).map(rowToStored);
+    return TurnRecord.parse({
+      id: t.id,
+      habitatId: t.habitat_id,
+      status: t.status,
+      provider: JSON.parse(t.provider_json),
+      createdAt: t.created_at,
+      completedAt: t.completed_at,
+      messages,
+      toolCalls: calls,
+      artifacts,
+    });
+  }
+
+  // --- exhibits --------------------------------------------------------------
+
+  /** Compose a sourced exhibit from this habitat's stored image artifacts. Returns undefined items it could not use. */
+  saveExhibit(habitatId: string, req: ExhibitSaveRequest): { stored: StoredArtifact } | { missing: string[] } {
+    const items: z.infer<typeof ExhibitPayload>['items'] = [];
+    const missing: string[] = [];
+    for (const id of req.artifactIds) {
+      const s = this.getArtifact(habitatId, id);
+      if (!s || s.artifact.kind !== 'image') {
+        missing.push(id);
+        continue;
+      }
+      const a = s.artifact;
+      items.push({
+        title: a.title,
+        image: a.payload.image,
+        embed: a.payload.embed,
+        credit: a.provenance.rights.credit,
+        source: a.provenance.source,
+        sourceArtifactId: id,
+        note: req.itemNotes?.[id],
+      });
+    }
+    if (missing.length) return { missing };
+    const habitat = this.getHabitat(habitatId)!;
+    const allPublicDomain = req.artifactIds.every((id) => this.getArtifact(habitatId, id)?.artifact.provenance.rights.status === 'public_domain');
+    const stored = this.insertArtifact(
+      {
+        id: 'exhibit',
+        kind: 'exhibit',
+        title: req.title,
+        payload: { items, note: req.note },
+        provenance: {
+          source: { name: `Exhibit saved in ${habitat.name}` },
+          retrievedAt: this.iso(),
+          rights: {
+            status: allPublicDomain ? 'public_domain' : 'unknown',
+            credit: `Exhibit of ${items.length} work${items.length === 1 ? '' : 's'}; each item keeps its own credit.`,
+          },
+          sensitivity: 'personal',
+          dataOrigin: habitat.dataOrigin,
+          execution: 'local',
+        },
+      },
+      { habitatId },
+    );
+    return { stored };
+  }
+
+  // --- habitat switching and reset ------------------------------------------
+
+  setSessionHabitat(sessionId: string, habitatId: string): void {
+    this.db.prepare(`UPDATE sessions SET habitat_id = ?, last_seen_at = ? WHERE id = ?`).run(habitatId, this.iso(), sessionId);
+  }
+
+  /** Remove every encounter and artifact of one habitat. The caller reseeds it. */
+  clearHabitat(habitatId: string): { turns: number; artifacts: number } {
+    return this.db.transaction(() => {
+      const artifacts = this.db.prepare(`DELETE FROM artifacts WHERE habitat_id = ?`).run(habitatId).changes;
+      const turns = this.db.prepare(`DELETE FROM turns WHERE habitat_id = ?`).run(habitatId).changes;
+      return { turns, artifacts };
+    })();
   }
 
   getArtifact(habitatId: string, id: string): StoredArtifact | undefined {
@@ -239,6 +373,15 @@ export class Store {
       },
     };
   }
+}
+
+interface TurnRow {
+  id: string;
+  habitat_id: string;
+  status: string;
+  provider_json: string;
+  created_at: string;
+  completed_at: string | null;
 }
 
 interface ArtifactRow {

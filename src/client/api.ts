@@ -1,14 +1,42 @@
-import { SessionInfo, TurnEvent, type TurnRequest } from '../shared/contracts';
+import {
+  ApiPaths,
+  EncounterHistory,
+  ExhibitList,
+  ResetResponse,
+  SessionInfo,
+  StoredArtifact,
+  TurnEvent,
+  type ExhibitSaveRequest,
+  type TurnRequest,
+} from '../shared/contracts';
 
-export async function fetchSession(): Promise<SessionInfo> {
-  const res = await fetch('/api/session', { credentials: 'same-origin' });
-  if (!res.ok) throw new Error(`Session failed: HTTP ${res.status}`);
-  return SessionInfo.parse(await res.json());
+/** Typed same-origin JSON call; every response is validated against the shared contract. */
+async function call<T>(path: string, parse: (v: unknown) => T, init?: RequestInit): Promise<T> {
+  const res = await fetch(path, {
+    credentials: 'same-origin',
+    ...init,
+    headers: init?.body ? { 'content-type': 'application/json', ...init.headers } : init?.headers,
+  });
+  if (!res.ok) {
+    const body = (await res.json().catch(() => ({}))) as { message?: string; error?: string };
+    throw new Error(body.message ?? body.error ?? `HTTP ${res.status}`);
+  }
+  return parse(await res.json());
 }
+
+export const fetchSession = () => call(ApiPaths.session, SessionInfo.parse);
+export const fetchEncounter = () => call(ApiPaths.encounter, EncounterHistory.parse);
+export const selectHabitat = (habitatId: string) =>
+  call(ApiPaths.selectHabitat, SessionInfo.parse, { method: 'POST', body: JSON.stringify({ habitatId }) });
+export const resetHabitat = () => call(ApiPaths.resetHabitat, ResetResponse.parse, { method: 'POST' });
+export const saveExhibit = (req: ExhibitSaveRequest) =>
+  call(ApiPaths.exhibits, StoredArtifact.parse, { method: 'POST', body: JSON.stringify(req) });
+export const listExhibits = () => call(ApiPaths.exhibits, ExhibitList.parse);
+export const getExhibit = (id: string) => call(ApiPaths.exhibit.replace(':artifactId', encodeURIComponent(id)), StoredArtifact.parse);
 
 /** Send a turn and yield validated streamed events (NDJSON). */
 export async function* sendTurn(turn: TurnRequest, signal?: AbortSignal): AsyncGenerator<TurnEvent> {
-  const res = await fetch('/api/turns', {
+  const res = await fetch(ApiPaths.turns, {
     method: 'POST',
     credentials: 'same-origin',
     headers: { 'content-type': 'application/json' },

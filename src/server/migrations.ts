@@ -103,4 +103,14 @@ export const migrations: { version: number; name: string; sql: string }[] = [
       END;
     `,
   },
+  {
+    version: 2,
+    name: 'seeded artifacts',
+    sql: `
+      -- Stable key for artifacts seeded from a habitat fixture (null for everything else).
+      ALTER TABLE artifacts ADD COLUMN seed_key TEXT;
+      CREATE UNIQUE INDEX artifacts_seed ON artifacts(habitat_id, seed_key) WHERE seed_key IS NOT NULL;
+      CREATE INDEX artifacts_kind ON artifacts(habitat_id, kind, created_at);
+    `,
+  },
 ];
