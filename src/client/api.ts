@@ -2,6 +2,7 @@ import {
   ApiPaths,
   EncounterHistory,
   ExhibitList,
+  ProviderBudget,
   ResetResponse,
   SessionInfo,
   StoredArtifact,
@@ -58,6 +59,33 @@ export async function* sendTurn(turn: TurnRequest, signal?: AbortSignal): AsyncG
     if (done) break;
   }
 }
+
+/**
+ * Stop a running turn. The server aborts the model call and any lookup, drops the
+ * unfinished message (discard streamed `text.delta`s not followed by `text`) and
+ * ends the stream with `turn.cancelled`. Also abort the stream's own signal.
+ */
+export const cancelTurn = (turnId: string) =>
+  call(ApiPaths.cancelTurn.replace(':turnId', encodeURIComponent(turnId)), (v) => ({ turnId: String((v as { turnId?: unknown }).turnId) }), { method: 'POST' });
+
+/**
+ * The Stop button: ask the server to cancel the turn (so the model call stops
+ * and charges no further), then abort the local stream. `turnId` comes from the
+ * stream's `turn.accepted`; before it arrives only the local abort is possible.
+ * A turn that already finished answers 404/409, which is fine.
+ */
+export async function stopTurn(turnId: string | undefined, local: AbortController): Promise<void> {
+  try {
+    if (turnId) await call(ApiPaths.cancelTurn.replace(':turnId', encodeURIComponent(turnId)), () => undefined, { method: 'POST', signal: AbortSignal.timeout(3000) });
+  } catch {
+    // Already finished, unknown, or the server is unreachable: the local abort below still closes the stream.
+  } finally {
+    local.abort();
+  }
+}
+
+/** What is left of the shared provider budget (maxUsd - reservedUsd - spentUsd). */
+export const fetchInferenceBudget = () => call(ApiPaths.inferenceBudget, ProviderBudget.parse);
 
 /**
  * The single required string argument of a tool's input schema, if it has

@@ -1,0 +1,32 @@
+{
+  "source": "OpenAI Responses streaming events: https://developers.openai.com/api/docs/guides/streaming-responses and https://developers.openai.com/api/docs/guides/function-calling, event types from the pinned SDK openai 7.69.0 (ResponseStreamEvent)",
+  "retrievedAt": "2026-12-03",
+  "status": 200,
+  "transport": "openai 7.69.0 client.responses.create({ stream: true })",
+  "model": "gpt-6.2-sol",
+  "rights": "Fictional content written for this test; event shapes from the public API reference.",
+  "illustrative": "Built from the documented event shapes; no live call was made (no key yet). Response IDs, item IDs, call IDs, encrypted_content, text and token counts are illustrative.",
+  "calls": [
+    [
+      { "type": "response.created", "sequence_number": 0, "response": { "id": "resp_ill_1", "status": "in_progress" } },
+      { "type": "response.output_item.done", "sequence_number": 1, "output_index": 0, "item": { "type": "reasoning", "id": "rs_ill_1", "summary": [], "encrypted_content": "gAAAA-illustrative-1" } },
+      { "type": "response.function_call_arguments.done", "sequence_number": 2, "output_index": 1, "item_id": "fc_ill_1", "name": "sound__motif", "arguments": "{\"seed\":\"blue door\",\"seedOrigin\":\"fictional\"}" },
+      { "type": "response.output_item.done", "sequence_number": 3, "output_index": 1, "item": { "type": "function_call", "id": "fc_ill_1", "call_id": "call_prov_1", "name": "sound__motif", "arguments": "{\"seed\":\"blue door\",\"seedOrigin\":\"fictional\"}", "status": "completed" } },
+      { "type": "response.completed", "sequence_number": 4, "response": { "id": "resp_ill_1", "status": "completed", "usage": { "input_tokens": 1800, "input_tokens_details": { "cached_tokens": 0, "cache_write_tokens": 0 }, "output_tokens": 210, "output_tokens_details": { "reasoning_tokens": 180 }, "total_tokens": 2010 } } }
+    ],
+    [
+      { "type": "response.created", "sequence_number": 0, "response": { "id": "resp_ill_2", "status": "in_progress" } },
+      { "type": "response.output_item.done", "sequence_number": 1, "output_index": 0, "item": { "type": "reasoning", "id": "rs_ill_2", "summary": [], "encrypted_content": "gAAAA-illustrative-2" } },
+      { "type": "response.output_item.done", "sequence_number": 2, "output_index": 1, "item": { "type": "function_call", "id": "fc_ill_2", "call_id": "call_prov_2", "name": "task__create", "arguments": "{\"content\":\"Paint the door blue again\"}", "status": "completed" } },
+      { "type": "response.completed", "sequence_number": 3, "response": { "id": "resp_ill_2", "status": "completed", "usage": { "input_tokens": 2100, "input_tokens_details": { "cached_tokens": 1500, "cache_write_tokens": 0 }, "output_tokens": 120, "output_tokens_details": { "reasoning_tokens": 100 }, "total_tokens": 2220 } } }
+    ],
+    [
+      { "type": "response.created", "sequence_number": 0, "response": { "id": "resp_ill_3", "status": "in_progress" } },
+      { "type": "response.output_text.delta", "sequence_number": 1, "item_id": "msg_ill_3", "output_index": 1, "content_index": 0, "delta": "That blue looks almost black at the edges. " },
+      { "type": "response.output_text.delta", "sequence_number": 2, "item_id": "msg_ill_3", "output_index": 1, "content_index": 0, "delta": "I made a motif from it and prepared the task for you to approve; nothing is sent yet. " },
+      { "type": "response.output_text.delta", "sequence_number": 3, "item_id": "msg_ill_3", "output_index": 1, "content_index": 0, "delta": "Is it the colour or the place you want me to follow?" },
+      { "type": "response.output_text.done", "sequence_number": 4, "item_id": "msg_ill_3", "output_index": 1, "content_index": 0, "text": "That blue looks almost black at the edges. I made a motif from it and prepared the task for you to approve; nothing is sent yet. Is it the colour or the place you want me to follow?" },
+      { "type": "response.completed", "sequence_number": 5, "response": { "id": "resp_ill_3", "status": "completed", "usage": { "input_tokens": 2400, "input_tokens_details": { "cached_tokens": 2000, "cache_write_tokens": 0 }, "output_tokens": 90, "output_tokens_details": { "reasoning_tokens": 40 }, "total_tokens": 2490 } } }
+    ]
+  ]
+}

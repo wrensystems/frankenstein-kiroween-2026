@@ -31,13 +31,39 @@ By default nothing but the two museum APIs is contacted. The language model, Und
 | Variable | What it does |
 |---|---|
 | `FRANKENSTEIN_INFERENCE` | `fixture` (default) or `openai`. |
-| `OPENAI_API_KEY`, `FRANKENSTEIN_OPENAI_MODEL` | Both needed with `openai`; startup fails without them. A live model also needs a per-habitat spending grant (`POST /api/inference/grants`); there is no screen for that yet. |
+| `OPENAI_API_KEY` or `FRANKENSTEIN_OPENAI_KEY_FILE` | The OpenAI key, needed with `openai`. See "Live model" below. |
+| `FRANKENSTEIN_OPENAI_MODEL` | Optional. Defaults to the pinned `gpt-6.2-sol`; only models in `src/server/inference/pricing.ts` load. |
 | `FRANKENSTEIN_CONNECTORS` | `fixture` (default) or `http`. With `http`, UnderSelf and Todoist talk to the real services. |
 | `FRANKENSTEIN_UNDERSELF_KEY` | UnderSelf connection key, read by `http` mode. |
 | `FRANKENSTEIN_TODOIST_TOKEN` | Todoist access token, read by `http` mode. |
 | `FRANKENSTEIN_TODOIST_PROJECT` | The one Todoist project tasks may be created in. |
 
 Set them in the shell that runs `pnpm start`, then restart. The "What can we do?" sheet and each approval card show whether a faculty is Simulated or Live. Writes always ask you first.
+
+### Live model
+
+Frankenstein uses the OpenAI Responses API with `gpt-6.2-sol` (US$2 input and US$10 output per million tokens, checked 2026-12-03 on the OpenAI pricing page) at medium reasoning effort. All live calls together can spend at most **US$10.00**: the app keeps that ceiling in its own database and reserves each call's maximum cost before sending it. A call that does not fit is refused, and nothing is sent.
+
+1. Create an API key at [platform.openai.com/api-keys](https://platform.openai.com/api-keys). Give it a project spending limit of US$10 there too.
+2. Save the key in a file **outside** this folder, for example `C:\Users\<you>\.frankenstein\openai.key`. The app refuses a key file inside the repository. Never paste the key into chat, code or `.env` files here.
+3. Run one capped test exchange (at most 3 calls, a US$0.25 grant, fictional data). It prints the model, tokens and cost:
+   ```powershell
+   $env:FRANKENSTEIN_OPENAI_KEY_FILE = "$HOME\.frankenstein\openai.key"
+   pnpm exec tsx scripts/smoke-live-mind.ts
+   ```
+4. Start the app with the live model:
+   ```powershell
+   $env:FRANKENSTEIN_INFERENCE = "openai"
+   $env:FRANKENSTEIN_OPENAI_KEY_FILE = "$HOME\.frankenstein\openai.key"
+   pnpm start
+   ```
+5. Allow this habitat to send data to the model, with its own ceiling (until there is a screen for it), from the browser console on the app page:
+   ```js
+   await fetch('/api/inference/grants', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ providerId: 'openai-responses', maxCostUsd: 2, hours: 2 }) }).then((r) => r.json())
+   ```
+   `GET /api/inference/budget` shows what is left of the US$10.00.
+
+The key is read from the environment or the file only. It is never logged, stored or sent anywhere but OpenAI. Requests use `store: false`. Remembered notes go to the model only when you allowed them for later use and did not exclude them from model use. Pictures you select go as low-detail images.
 
 ## Sources
 
