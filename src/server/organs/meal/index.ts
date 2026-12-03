@@ -69,27 +69,30 @@ function provenance(ctx: OrganContext, note: string): Provenance {
   };
 }
 
-const label = (a: Args) => `${a.amount} ${a.unit === 'serving' ? (a.amount === 1 ? 'serving' : 'servings') : a.unit}`;
+const HOW = {
+  typed: 'The product was named by the person.',
+  barcode: 'The product was read from a barcode.',
+  search: 'The product was picked from a food search.',
+  packaging_photo: 'The product was identified from a packaging photo. The photo shows the package, not that it was eaten.',
+} as const;
 
 function artifacts(a: Args, mealId: string, ctx: OrganContext): Artifact[] {
-  const photo = a.identifiedBy === 'packaging_photo';
-  const how = {
-    typed: 'named by the person',
-    barcode: 'read from a barcode',
-    search: 'picked from a food search',
-    packaging_photo: 'identified from a packaging photo. The photo shows the package, not that it was eaten',
-  }[a.identifiedBy];
-  const who = [a.product.name, a.product.brand].filter(Boolean).join(', ');
-  const body = [
-    `Meal: ${who}, ${label(a)}`,
-    `Eaten: ${a.eatenAt}`,
-    `Product ${how}.${a.product.barcode ? ` Barcode ${a.product.barcode}.` : ''}`,
-    'The person approved this record: the product, the amount, the unit and "I ate this".',
-  ].join('\n');
-  const note = `${APPROVED}${photo ? ' A packaging photo identified the product only.' : ''}`;
-  const out: Artifact[] = [
-    { id: mealId, kind: 'text', title: `Meal: ${a.product.name}`, payload: { format: 'plain', body }, provenance: provenance(ctx, note) },
-  ];
+  // No nutrient estimate is made: `nutrients` stays empty, so the record says only what the person said.
+  const meal: Artifact = {
+    id: mealId,
+    kind: 'nutrition',
+    title: `Meal: ${a.product.name}`,
+    payload: {
+      food: { name: a.product.name, brand: a.product.brand, barcode: a.product.barcode },
+      amount: { quantity: a.amount, unit: a.unit },
+      nutrients: [],
+      confirmedByPerson: true,
+      eatenAt: a.eatenAt,
+      status: 'written', // handed to the store after a round-trip check, not read back from it (see the shortcut below)
+    },
+    provenance: provenance(ctx, `${APPROVED} ${HOW[a.identifiedBy]}`),
+  };
+  const out: Artifact[] = [meal];
   if (a.felt) {
     out.push({
       id: `${mealId}-felt`,
@@ -109,8 +112,8 @@ function checkRoundTrip(built: Artifact[], a: Args): string | undefined {
     if (!again.success || canonicalJson(again.data) !== canonicalJson(art)) return `artifact ${art.id} changed in a save and reload`;
   }
   const first = built[0];
-  const body = first?.kind === 'text' ? first.payload.body : '';
-  if (!body.includes(a.product.name) || !body.includes(label(a)) || !body.includes(a.eatenAt)) return 'the meal text does not carry the confirmed product, amount and time';
+  const p = first?.kind === 'nutrition' ? first.payload : undefined;
+  if (!p || !p.confirmedByPerson || p.food.name !== a.product.name || p.amount.quantity !== a.amount || p.amount.unit !== a.unit || p.eatenAt !== a.eatenAt) return 'the meal record does not carry the confirmed product, amount, unit and time';
   return undefined;
 }
 
@@ -151,7 +154,7 @@ const meal: Organ<Args, Content> = {
   requiredGrants: ['habitat:write'],
   dataClasses: ['health', 'habitat_text'],
   timeoutMs: 10_000,
-  artifactKinds: ['text'],
+  artifactKinds: ['nutrition', 'text'],
   connection: () => ({ state: 'ready' }),
 
   async run(a, ctx) {

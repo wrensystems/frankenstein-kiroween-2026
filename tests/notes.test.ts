@@ -220,7 +220,8 @@ describe('notes.write', () => {
     expect(r.content).toMatchObject({ status: 'written', path: 'journal/2026-12.md', mode: 'create', verified: true });
     expect(readFileSync(join(habitatDir(), 'journal', '2026-12.md'), 'utf8')).toBe('# December\n\nFirst line.\n');
     expect(r.provenance).toMatchObject({ dataOrigin: 'owner', execution: 'local', sensitivity: 'personal' });
-    expect(r.artifacts[0]).toMatchObject({ kind: 'text', title: 'journal/2026-12.md' });
+    expect(r.artifacts[0]).toMatchObject({ kind: 'note', title: 'journal/2026-12.md', payload: { format: 'markdown', path: 'journal/2026-12.md', body: '# December\n\nFirst line.\n' } });
+    expect(r.artifacts[0]!.provenance.note).toMatch(/^Verified: /);
     expect(store.effects('hab_test').list()[0]).toMatchObject({ capability: 'notes.write', status: 'confirmed', destination: 'notes:journal/2026-12.md' });
     expect(readdirSync(join(habitatDir(), 'journal'))).toEqual(['2026-12.md']); // no temp file left
     const back = good(await read({ path: 'journal/2026-12.md' }));
@@ -302,7 +303,10 @@ describe('a repeated approval is answered from the file', () => {
     good(await write(B));
     const third = good(await write(A)); // approved again in the same turn
     expect(third.content).toMatchObject({ status: 'needs_review', verified: false });
-    expect(third.artifacts).toEqual([]);
+    // it shows what is there now (B), marked "Needs review", so the person can compare
+    expect(third.artifacts).toHaveLength(1);
+    expect(third.artifacts[0]).toMatchObject({ kind: 'note', payload: { body: 'B\n', path: 'a.md' } });
+    expect(third.artifacts[0]!.provenance.note).toMatch(/^Needs review: /);
     expect(readFileSync(join(habitatDir(), 'a.md'), 'utf8')).toBe('B\n'); // nothing was written again
     // a repeat that still matches says so, with verified true
     good(await write({ path: 'c.md', content: 'C\n', mode: 'replace' }, { turn: 'turn_2' }));

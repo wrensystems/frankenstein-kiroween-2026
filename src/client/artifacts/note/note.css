@@ -1,0 +1,62 @@
+.note {
+  display: grid;
+  gap: var(--space-3);
+  max-width: var(--encounter-width);
+  padding: var(--space-5);
+  background: var(--bg-raised);
+  border: 1px solid var(--line);
+  border-left: 4px solid var(--line-strong);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow-card);
+  animation: plate-arrive var(--dur-base) var(--ease-settle) both;
+}
+.note > * {
+  margin: 0;
+}
+.note[data-state='verified'] {
+  border-left-color: var(--status-done);
+}
+.note[data-state='review'] {
+  border: var(--stitch-width, 2px) dashed var(--status-failed);
+  border-left-width: 4px;
+  border-left-style: solid;
+}
+.note__title {
+  font-family: var(--font-display);
+  font-size: var(--text-lg);
+  overflow-wrap: anywhere;
+}
+.note__where {
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  overflow-wrap: anywhere;
+}
+.note__why {
+  color: var(--status-failed);
+  font-weight: 600;
+}
+.note__body {
+  display: grid;
+  gap: var(--space-3);
+  max-height: 24rem;
+  overflow: auto;
+  padding: var(--space-3);
+  background: var(--bg-sunken);
+  border-radius: var(--radius-control);
+  overflow-wrap: anywhere;
+}
+.note__body > * {
+  margin: 0;
+}
+.note__body ul {
+  padding-left: 1.2em;
+}
+.note__body:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 5px var(--focus-halo);
+}
+.note__empty {
+  color: var(--text-muted);
+}

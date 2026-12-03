@@ -183,17 +183,18 @@ function provenance(p: { url?: string; upstreamId?: string; at: string; asOf: st
   };
 }
 
-const WORDS = { '<': 'less than ', '>': 'more than ', '~': 'about ' } as const;
-// Three significant digits, so 0.004 g of sodium does not read as 0.
-const fmt = (v: number | undefined, n: { unit: string; modifier?: '<' | '>' | '~' }) => (v === undefined ? 'not given' : `${n.modifier ? WORDS[n.modifier] : ''}${Number(v.toPrecision(3))} ${n.unit}`);
-
-function describe(p: Product): string {
-  const head = [p.brand, p.quantity].filter(Boolean).join(', ');
-  const serving = (n: Product['nutrients'][number]) =>
-    n.perServing === undefined ? (p.servingSize ? 'per serving not given' : 'serving size not given') : `${fmt(n.perServing, n)} per serving${p.servingSize ? ` (${p.servingSize})` : ''}`;
-  const lines = p.nutrients.map((n) => `- ${n.label}: ${fmt(n.per100, n)} per ${p.basis}; ${serving(n)}`);
-  return [`${p.name}${head ? ` (${head})` : ''}`, `Barcode ${p.code}`, ...(lines.length ? lines : ['The product page lists no nutrient values.'])].join('\n\n');
-}
+/**
+ * The `nutrition` payload (src/shared/contracts.ts) has no field for a trace mark or for what "per 100" means.
+ * Until it has, both ride in text the renderer reads back: `amount` is the reference amount (100 g, 100 ml, or
+ * "100 g or ml" when the product does not say), and a trace mark is a leading "<", ">" or "~" and a space in
+ * the nutrient name ("< Salt"). Per-serving values stay in the organ's content, not in the artifact.
+ */
+const toPayload = (p: Product) => ({
+  food: { name: p.name, brand: p.brand, barcode: p.code, sourceId: p.code },
+  amount: { quantity: 100, unit: p.basis === '100 g' ? 'g' : p.basis === '100 ml' ? 'ml' : 'g or ml' },
+  nutrients: p.nutrients.flatMap((n) => (n.per100 === undefined ? [] : [{ name: `${n.modifier ? `${n.modifier} ` : ''}${n.label}`, quantity: n.per100, unit: n.unit }])),
+  confirmedByPerson: false, // a lookup says what a product is, never that anyone ate it
+});
 
 const food: Organ<z.infer<typeof Args>, Content> = {
   name: 'food.lookup',
@@ -206,7 +207,7 @@ const food: Organ<z.infer<typeof Args>, Content> = {
   requiredGrants: [],
   dataClasses: ['public_query'],
   timeoutMs: 12_000,
-  artifactKinds: ['text'],
+  artifactKinds: ['nutrition'],
   connection: () => ({ state: 'ready', service: ORIGIN }),
 
   async run(args, ctx) {
@@ -235,9 +236,9 @@ const food: Organ<z.infer<typeof Args>, Content> = {
     }
     const artifacts: Artifact[] = got.products.map((p) => ({
       id: `off-${p.code}`,
-      kind: 'text',
+      kind: 'nutrition',
       title: p.name,
-      payload: { format: 'markdown', body: describe(p) },
+      payload: toPayload(p),
       provenance: provenance({ url: p.url, upstreamId: p.code, at, asOf, execution, note }),
     }));
     return {

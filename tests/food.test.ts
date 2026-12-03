@@ -76,7 +76,7 @@ describe('food.lookup', () => {
     const p = (r.content as any).products[0];
     expect(p.nutrients.find((n: any) => n.key === 'fiber')).toBeUndefined(); // the product reports no fibre
     expect(p.nutrients.every((n: any) => n.perServing === undefined)).toBe(true); // no per-serving values were reported
-    expect((r.artifacts[0] as any).payload.body).toContain('serving size not given');
+    expect(r.artifacts[0]).toMatchObject({ kind: 'nutrition', payload: { amount: { quantity: 100, unit: 'g' }, confirmedByPerson: false } });
   });
 
   it('shows "less than" when the product gives a trace value, and reads the 100 ml basis from the product', async () => {
@@ -85,9 +85,14 @@ describe('food.lookup', () => {
     const p = (r.content as any).products[0];
     expect(p.basis).toBe('100 ml'); // nutrition_data_per: "100ml"
     expect(p.nutrients.find((n: any) => n.key === 'salt')).toMatchObject({ modifier: '<', per100: 0.01, perServing: 0.025, unit: 'g' });
-    const body = (r.artifacts[0] as any).payload.body as string;
-    expect(body).toContain('Salt: less than 0.01 g per 100 ml; less than 0.025 g per serving (250 ml)');
-    expect(body).toContain('Sodium: less than 0.004 g'); // a small value is not rounded to 0
+    // the artifact is a `nutrition` payload: reference amount 100 ml, a leading "<" in the name for the trace mark
+    const payload = (r.artifacts[0] as any).payload;
+    expect(r.artifacts[0]!.kind).toBe('nutrition');
+    expect(payload.amount).toEqual({ quantity: 100, unit: 'ml' });
+    expect(payload.confirmedByPerson).toBe(false);
+    expect(payload.nutrients).toContainEqual({ name: '< Salt', quantity: 0.01, unit: 'g' });
+    expect(payload.nutrients).toContainEqual({ name: '< Sodium', quantity: 0.004, unit: 'g' }); // not rounded to 0
+    expect(r.artifacts[0]!.provenance.rights).toMatchObject({ license: 'ODbL-1.0', credit: expect.stringContaining('Open Food Facts contributors') });
   });
 
   it('ignores the contributor-typed _unit: _100g and _serving are grams, whatever _unit says', async () => {
