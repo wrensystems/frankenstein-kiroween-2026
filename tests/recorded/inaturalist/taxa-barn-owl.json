@@ -1,0 +1,116 @@
+{
+  "source": "iNaturalist API v1",
+  "request": "https://api.inaturalist.org/v1/taxa?q=barn%20owl&per_page=2&is_active=true&locale=en",
+  "retrievedAt": "2026-12-03T21:01:37.483Z",
+  "httpStatus": 200,
+  "rights": "Photo licences are per photo (license_code); taxon fields are facts",
+  "illustrative": "none; response stored unchanged",
+  "response": {
+    "total_results": 39,
+    "page": 1,
+    "per_page": 2,
+    "results": [
+      {
+        "id": 20413,
+        "rank": "family",
+        "rank_level": 30,
+        "iconic_taxon_id": 3,
+        "ancestor_ids": [
+          48460,
+          1,
+          2,
+          355675,
+          3,
+          19350,
+          20413
+        ],
+        "is_active": true,
+        "name": "Tytonidae",
+        "parent_id": 19350,
+        "ancestry": "48460/1/2/355675/3/19350",
+        "extinct": false,
+        "provisional": false,
+        "default_photo": {
+          "id": 80583761,
+          "license_code": "cc-by-nc",
+          "attribution": "(c) Phil Chaon, some rights reserved (CC BY-NC), uploaded by Phil Chaon",
+          "url": "https://inaturalist-open-data.s3.amazonaws.com/photos/80583761/square.jpg",
+          "original_dimensions": {
+            "height": 1365,
+            "width": 2048
+          },
+          "flags": [],
+          "attribution_name": "Phil Chaon",
+          "square_url": "https://inaturalist-open-data.s3.amazonaws.com/photos/80583761/square.jpg",
+          "medium_url": "https://inaturalist-open-data.s3.amazonaws.com/photos/80583761/medium.jpg"
+        },
+        "taxon_changes_count": 0,
+        "taxon_schemes_count": 1,
+        "observations_count": 34916,
+        "flag_counts": {
+          "resolved": 1,
+          "unresolved": 0
+        },
+        "current_synonymous_taxon_ids": null,
+        "atlas_id": null,
+        "complete_species_count": 15,
+        "wikipedia_url": "http://en.wikipedia.org/wiki/Barn-owl",
+        "complete_rank": "subspecies",
+        "matched_term": "Barn Owls",
+        "iconic_taxon_name": "Aves",
+        "preferred_common_name": "Barn Owls"
+      },
+      {
+        "id": 20414,
+        "rank": "genus",
+        "rank_level": 20,
+        "iconic_taxon_id": 3,
+        "ancestor_ids": [
+          48460,
+          1,
+          2,
+          355675,
+          3,
+          19350,
+          20413,
+          20414
+        ],
+        "is_active": true,
+        "name": "Tyto",
+        "parent_id": 20413,
+        "ancestry": "48460/1/2/355675/3/19350/20413",
+        "extinct": false,
+        "provisional": false,
+        "default_photo": {
+          "id": 65372280,
+          "license_code": null,
+          "attribution": "(c) Carlos N. G. Bocos, all rights reserved, uploaded by Carlos N. G. Bocos",
+          "url": "https://static.inaturalist.org/photos/65372280/square.jpeg",
+          "original_dimensions": {
+            "height": 2048,
+            "width": 1365
+          },
+          "flags": [],
+          "attribution_name": "Carlos N. G. Bocos",
+          "square_url": "https://static.inaturalist.org/photos/65372280/square.jpeg",
+          "medium_url": "https://static.inaturalist.org/photos/65372280/medium.jpeg"
+        },
+        "taxon_changes_count": 0,
+        "taxon_schemes_count": 1,
+        "observations_count": 34240,
+        "flag_counts": {
+          "resolved": 0,
+          "unresolved": 0
+        },
+        "current_synonymous_taxon_ids": null,
+        "atlas_id": null,
+        "complete_species_count": 13,
+        "wikipedia_url": "http://en.wikipedia.org/wiki/Tyto",
+        "complete_rank": "subspecies",
+        "matched_term": "Barn Owls and Allies",
+        "iconic_taxon_name": "Aves",
+        "preferred_common_name": "Barn, Masked, Grass, and Sooty Owls"
+      }
+    ]
+  }
+}

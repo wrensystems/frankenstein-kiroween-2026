@@ -1,0 +1,191 @@
+{
+  "source": "iNaturalist API v1",
+  "request": "https://api.inaturalist.org/v1/taxa?q=monarch&per_page=3&is_active=true&locale=en",
+  "retrievedAt": "2026-12-03T21:01:37.566Z",
+  "httpStatus": 200,
+  "rights": "Photo licences are per photo (license_code); taxon fields are facts",
+  "illustrative": "none; response stored unchanged",
+  "response": {
+    "total_results": 197,
+    "page": 1,
+    "per_page": 3,
+    "results": [
+      {
+        "id": 522900,
+        "rank": "subtribe",
+        "rank_level": 24,
+        "iconic_taxon_id": 47158,
+        "ancestor_ids": [
+          48460,
+          1,
+          47120,
+          372739,
+          47158,
+          184884,
+          47157,
+          47224,
+          47922,
+          61244,
+          134169,
+          522900
+        ],
+        "is_active": true,
+        "name": "Danaina",
+        "parent_id": 134169,
+        "ancestry": "48460/1/47120/372739/47158/184884/47157/47224/47922/61244/134169",
+        "extinct": false,
+        "provisional": false,
+        "default_photo": {
+          "id": 222153446,
+          "license_code": "cc-by-nc",
+          "attribution": "(c) kinbutterflies, some rights reserved (CC BY-NC)",
+          "url": "https://inaturalist-open-data.s3.amazonaws.com/photos/222153446/square.jpg",
+          "original_dimensions": {
+            "height": 1366,
+            "width": 2048
+          },
+          "flags": [],
+          "attribution_name": "kinbutterflies",
+          "square_url": "https://inaturalist-open-data.s3.amazonaws.com/photos/222153446/square.jpg",
+          "medium_url": "https://inaturalist-open-data.s3.amazonaws.com/photos/222153446/medium.jpg"
+        },
+        "taxon_changes_count": 0,
+        "taxon_schemes_count": 0,
+        "observations_count": 790038,
+        "flag_counts": {
+          "resolved": 0,
+          "unresolved": 0
+        },
+        "current_synonymous_taxon_ids": null,
+        "atlas_id": null,
+        "complete_species_count": null,
+        "wikipedia_url": "http://en.wikipedia.org/wiki/Danaini",
+        "matched_term": "Tiger and Monarch Butterflies",
+        "iconic_taxon_name": "Insecta",
+        "preferred_common_name": "Tiger Butterflies"
+      },
+      {
+        "id": 48663,
+        "rank": "genus",
+        "rank_level": 20,
+        "iconic_taxon_id": 47158,
+        "ancestor_ids": [
+          48460,
+          1,
+          47120,
+          372739,
+          47158,
+          184884,
+          47157,
+          47224,
+          47922,
+          61244,
+          134169,
+          522900,
+          48663
+        ],
+        "is_active": true,
+        "name": "Danaus",
+        "parent_id": 522900,
+        "ancestry": "48460/1/47120/372739/47158/184884/47157/47224/47922/61244/134169/522900",
+        "extinct": false,
+        "provisional": false,
+        "default_photo": {
+          "id": 26539315,
+          "license_code": "cc-by-nc",
+          "attribution": "(c) Roberto González, some rights reserved (CC BY-NC), uploaded by Roberto González",
+          "url": "https://inaturalist-open-data.s3.amazonaws.com/photos/26539315/square.jpg",
+          "original_dimensions": {
+            "height": 1152,
+            "width": 2048
+          },
+          "flags": [],
+          "attribution_name": "Roberto González",
+          "square_url": "https://inaturalist-open-data.s3.amazonaws.com/photos/26539315/square.jpg",
+          "medium_url": "https://inaturalist-open-data.s3.amazonaws.com/photos/26539315/medium.jpg"
+        },
+        "taxon_changes_count": 4,
+        "taxon_schemes_count": 2,
+        "observations_count": 744777,
+        "flag_counts": {
+          "resolved": 0,
+          "unresolved": 0
+        },
+        "current_synonymous_taxon_ids": null,
+        "atlas_id": null,
+        "complete_species_count": null,
+        "wikipedia_url": "http://en.wikipedia.org/wiki/Danaus_(genus)",
+        "matched_term": "Monarchi",
+        "iconic_taxon_name": "Insecta",
+        "preferred_common_name": "Tiger Milkweed Butterflies"
+      },
+      {
+        "id": 48662,
+        "rank": "species",
+        "rank_level": 10,
+        "iconic_taxon_id": 47158,
+        "ancestor_ids": [
+          48460,
+          1,
+          47120,
+          372739,
+          47158,
+          184884,
+          47157,
+          47224,
+          47922,
+          61244,
+          134169,
+          522900,
+          48663,
+          48662
+        ],
+        "is_active": true,
+        "name": "Danaus plexippus",
+        "parent_id": 48663,
+        "ancestry": "48460/1/47120/372739/47158/184884/47157/47224/47922/61244/134169/522900/48663",
+        "extinct": false,
+        "provisional": false,
+        "default_photo": {
+          "id": 227923335,
+          "license_code": "cc-by-nc-sa",
+          "attribution": "(c) Alejandro Lopez, some rights reserved (CC BY-NC-SA), uploaded by Alejandro Lopez",
+          "url": "https://inaturalist-open-data.s3.amazonaws.com/photos/227923335/square.jpeg",
+          "original_dimensions": {
+            "height": 902,
+            "width": 1654
+          },
+          "flags": [],
+          "attribution_name": "Alejandro Lopez",
+          "square_url": "https://inaturalist-open-data.s3.amazonaws.com/photos/227923335/square.jpeg",
+          "medium_url": "https://inaturalist-open-data.s3.amazonaws.com/photos/227923335/medium.jpeg"
+        },
+        "taxon_changes_count": 1,
+        "taxon_schemes_count": 6,
+        "observations_count": 573182,
+        "flag_counts": {
+          "resolved": 17,
+          "unresolved": 0
+        },
+        "current_synonymous_taxon_ids": null,
+        "atlas_id": 1231,
+        "complete_species_count": null,
+        "wikipedia_url": "http://en.wikipedia.org/wiki/Monarch_butterfly",
+        "matched_term": "Monarch",
+        "iconic_taxon_name": "Insecta",
+        "preferred_common_name": "Monarch",
+        "conservation_status": {
+          "id": 298224,
+          "place_id": null,
+          "source_id": null,
+          "user_id": 2001523,
+          "authority": "NatureServe",
+          "status": "g4",
+          "status_name": "apparently secure",
+          "geoprivacy": "open",
+          "iucn": 20
+        }
+      }
+    ]
+  }
+}

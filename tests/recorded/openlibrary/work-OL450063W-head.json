@@ -1,0 +1,28 @@
+{
+  "source": "Open Library (Internet Archive)",
+  "request": "https://openlibrary.org/search.json?q=key%3A%2Fworks%2FOL450063W&limit=1&fields=key,title,author_name,first_publish_year,edition_count",
+  "retrievedAt": "2026-12-03T21:01:37.201Z",
+  "httpStatus": 200,
+  "rights": "Reuse terms for records are not stated by the API; tests use facts only",
+  "illustrative": "none; response stored unchanged",
+  "response": {
+    "numFound": 1,
+    "start": 0,
+    "numFoundExact": true,
+    "num_found": 1,
+    "documentation_url": "https://openlibrary.org/dev/docs/api/search",
+    "q": "key:/works/OL450063W",
+    "offset": null,
+    "docs": [
+      {
+        "author_name": [
+          "Mary Shelley"
+        ],
+        "edition_count": 2187,
+        "first_publish_year": 1818,
+        "key": "/works/OL450063W",
+        "title": "Frankenstein; or, The Modern Prometheus"
+      }
+    ]
+  }
+}

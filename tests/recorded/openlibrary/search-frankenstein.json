@@ -1,0 +1,98 @@
+{
+  "source": "Open Library (Internet Archive)",
+  "request": "https://openlibrary.org/search.json?q=frankenstein&limit=3&fields=key,title,author_name,first_publish_year,edition_count,editions,editions.key,editions.title,editions.publisher,editions.publish_year",
+  "retrievedAt": "2026-12-03T21:01:37.092Z",
+  "httpStatus": 200,
+  "rights": "Reuse terms for records are not stated by the API; tests use facts only",
+  "illustrative": "none; response stored unchanged",
+  "response": {
+    "numFound": 3389,
+    "start": 0,
+    "numFoundExact": true,
+    "num_found": 3389,
+    "documentation_url": "https://openlibrary.org/dev/docs/api/search",
+    "q": "frankenstein",
+    "offset": null,
+    "docs": [
+      {
+        "author_name": [
+          "Mary Shelley"
+        ],
+        "edition_count": 2187,
+        "first_publish_year": 1818,
+        "key": "/works/OL450063W",
+        "title": "Frankenstein; or, The Modern Prometheus",
+        "editions": {
+          "numFound": 2187,
+          "start": 0,
+          "numFoundExact": true,
+          "docs": [
+            {
+              "key": "/books/OL36620178M",
+              "title": "Frankenstein",
+              "publisher": [
+                "Standard eBooks"
+              ],
+              "publish_year": [
+                2015
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "author_name": [
+          "Mary Shelley"
+        ],
+        "edition_count": 90,
+        "first_publish_year": 1818,
+        "key": "/works/OL25595002W",
+        "title": "Mary Shelley's Frankenstein; or, the Modern Prometheus (1818 text)",
+        "editions": {
+          "numFound": 90,
+          "start": 0,
+          "numFoundExact": true,
+          "docs": [
+            {
+              "key": "/books/OL25422618M",
+              "title": "Frankenstein",
+              "publisher": [
+                "Project Gutenberg"
+              ],
+              "publish_year": [
+                2012
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "author_name": [
+          "Dean Koontz",
+          "Kevin J. Anderson"
+        ],
+        "edition_count": 21,
+        "first_publish_year": 2005,
+        "key": "/works/OL497167W",
+        "title": "Dean Koontz's Frankenstein",
+        "editions": {
+          "numFound": 21,
+          "start": 0,
+          "numFoundExact": true,
+          "docs": [
+            {
+              "key": "/books/OL23273427M",
+              "title": "Dean Koontz's Frankenstein: Book One",
+              "publisher": [
+                "Bantam Books"
+              ],
+              "publish_year": [
+                2005
+              ]
+            }
+          ]
+        }
+      }
+    ]
+  }
+}
