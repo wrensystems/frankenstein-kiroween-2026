@@ -3,6 +3,8 @@ import { join, relative, resolve } from 'node:path';
 import type { ViteDevServer } from 'vite';
 import { buildApp, isLoopbackHost } from './app';
 import { selectProvider } from './inference';
+import { discoverServices, loadRecall, startServices } from './lifecycle';
+import { reconcileUnknownEffects } from './reconcile';
 import { discoverOrgans } from './registry';
 import { seedHabitats } from './seed';
 import { openStore } from './store';
@@ -40,13 +42,19 @@ export async function boot({ root, vite }: BootOptions) {
   const publicOrigin = process.env.FRANKENSTEIN_HOSTED === '1' ? process.env.FRANKENSTEIN_PUBLIC_ORIGIN : undefined;
   if (process.env.FRANKENSTEIN_HOSTED === '1' && !publicOrigin) throw new Error('FRANKENSTEIN_HOSTED=1 needs FRANKENSTEIN_PUBLIC_ORIGIN.');
 
+  const now = () => new Date();
+  const recall = loadRecall(store, now);
   const app = await buildApp({
-    services: { store, registry, provider, defaultHabitatId, now: () => new Date(), fetch },
+    services: { store, registry, provider, defaultHabitatId, now, fetch, recall },
     clientDir: vite ? undefined : join(root, 'dist', 'client'),
     logger: true,
     publicOrigin,
   });
   if (interrupted) app.log.warn({ interrupted }, 'Effects left dispatched by a previous process are now unknown and need reconciliation.');
+  // Independent scoped reads for unknown effects (organs with reconcile()). Never writes.
+  const reconciled = await reconcileUnknownEffects({ store, registry, now, fetch });
+  if (reconciled.checked) app.log.info({ ...reconciled }, 'Startup reconciliation of unknown effects');
+  const stopServices = await startServices(discoverServices(), { store, registry, provider, recall, now, fetch, log: app.log, deps: { store, registry, now, fetch } });
 
   if (vite) {
     app.setNotFoundHandler((req, reply) => {
@@ -74,6 +82,7 @@ export async function boot({ root, vite }: BootOptions) {
   app.log.info({ organs: registry.names(), provider: provider.info.label, habitat: defaultHabitatId }, 'Frankenstein is awake');
 
   const close = async () => {
+    await stopServices();
     await app.close();
     await vite?.close();
     store.close();

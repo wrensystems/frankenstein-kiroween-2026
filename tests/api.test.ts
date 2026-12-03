@@ -109,7 +109,7 @@ describe('HTTP boundary, approvals and egress grants', () => {
     const seen: (EgressReservation | undefined)[] = [];
     let bound: { ok: true; maxUsd: number } | { ok: false; reason: string } = { ok: true, maxUsd: 0.05 };
     const live: InferenceProvider = {
-      info: { id: 'test-live', label: 'Test live provider', kind: 'live', model: 'm', modalities: ['text'], toolCalling: false, egress: true },
+      info: { id: 'test-live', label: 'Test live provider', kind: 'live', model: 'm', modalities: ['text'], toolCalling: false, egress: true, budgetAccount: 'openai' },
       maxCost: () => bound,
       async *propose(input) {
         seen.push(input.egress);
@@ -138,6 +138,8 @@ describe('HTTP boundary, approvals and egress grants', () => {
     expect(unknown.find((e) => e.type === 'text')).toMatchObject({ text: expect.stringMatching(/No pinned price/) });
     expect(seen).toHaveLength(1);
     expect(store.listInferenceGrants(grant.habitatId)[0]).toMatchObject({ reservedUsd: 0, spentUsd: 0.01 });
+    // The account's global budget row moved with the grant.
+    expect(store.providerBudget('openai')).toMatchObject({ maxUsd: 10, reservedUsd: 0, spentUsd: 0.01 });
     await app.close();
   });
 });

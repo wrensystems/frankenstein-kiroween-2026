@@ -22,7 +22,9 @@ export interface ExecutorDeps {
 }
 
 /**
- * The one executor for foreground turns and (later) background work.
+ * The one executor for foreground turns and background work. A job passes
+ * host.jobId and its intention's actorId as host.actor.id, so approvals bind
+ * exactly as in the foreground.
  * Validates arguments, checks connection readiness, enforces the timeout and
  * the host deadline, then validates the organ's result before anyone sees it.
  */
@@ -77,14 +79,7 @@ export async function execute(
   const timeout = AbortSignal.timeout(Math.min(organ.timeoutMs, untilDeadline));
   const signal = outerSignal ? AbortSignal.any([timeout, outerSignal]) : timeout;
 
-  const ctx: OrganContext = {
-    host: callHost,
-    effects: deps.store.effects(host.habitatId),
-    signal,
-    now,
-    fetch: deps.fetch ?? fetch,
-    publicCache: deps.store.publicCache(organ.name),
-  };
+  const ctx = organContext(deps, organ, callHost, signal);
 
   // A write or delegation that stops without a verdict may still have happened upstream.
   const hasEffect = organ.effect === 'write' || organ.effect === 'delegate';
@@ -124,6 +119,18 @@ export async function execute(
     return fail({ state: 'invalid_result', message: `${organ.title} returned content outside its result schema.` });
   }
   return { ok: true, result: { ...envelope.data, content: content.data } };
+}
+
+/** The one way an organ context is built, for foreground calls, background jobs and reconciliation. */
+export function organContext(deps: ExecutorDeps, organ: Organ<any, any>, host: HostContext, signal: AbortSignal): OrganContext {
+  return {
+    host,
+    effects: deps.store.effects(host.habitatId),
+    signal,
+    now: deps.now ?? (() => new Date()),
+    fetch: deps.fetch ?? fetch,
+    publicCache: deps.store.publicCache(organ.name),
+  };
 }
 
 export const requiresApproval = (effect: Effect) => effect === 'write' || effect === 'delegate';

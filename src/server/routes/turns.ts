@@ -75,11 +75,15 @@ const turns: FastifyPluginAsync = async (app) => {
         if (provider.info.egress) {
           // Reserve this call's conservative maximum cost before anything leaves the machine, or refuse.
           const bound = provider.maxCost ? provider.maxCost(input) : { ok: false as const, reason: 'The provider gives no cost bound.' };
-          egress = bound.ok ? store.reserveInference(habitatId, provider.info.id, bound.maxUsd, turnId) : undefined;
+          // The global account budget is reserved in the same transaction; no account row means no egress.
+          const account = provider.info.budgetAccount;
+          egress = bound.ok && account ? store.reserveInference(habitatId, provider.info.id, account, bound.maxUsd, turnId) : undefined;
           if (!egress) {
-            const why = bound.ok
-              ? "is not approved for this habitat, or this call's maximum cost exceeds what is left of its ceiling"
-              : `refused this call: ${bound.reason}`;
+            const why = !bound.ok
+              ? `refused this call: ${bound.reason}`
+              : !account
+                ? 'names no provider account with a spending budget'
+                : "is not approved for this habitat, or this call's maximum cost exceeds what is left of its ceiling or of the account's global budget";
             const text = `${provider.info.label} ${why}. Nothing was sent.`;
             store.addCreatureText(turnId, habitatId, text);
             send({ type: 'text', text });
@@ -139,6 +143,11 @@ const turns: FastifyPluginAsync = async (app) => {
       reply.raw.end();
     }
   });
+
+  // shortcut: stub until the streaming loop lands (C005 A2): it will abort the running turn and emit turn.cancelled.
+  app.post(ApiPaths.cancelTurn, async (_req, reply) =>
+    reply.code(501).send({ error: 'not_implemented', message: 'Cancelling a running turn arrives with the streaming turn loop.' }),
+  );
 };
 
 /** One clause per source and execution, so a mixed live/cache result never reads as all live. */

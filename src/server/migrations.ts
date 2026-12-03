@@ -305,4 +305,170 @@ export const migrations: { version: number; name: string; sql: string }[] = [
       );
     `,
   },
+  {
+    version: 5,
+    name: 'cognition and agency: claims, work, invitations, global provider budget, cancelled turns',
+    sql: `
+      -- Turns may now end cancelled. Children reference turns by name, so a rebuild keeps them.
+      CREATE TABLE turns_v5 (
+        id TEXT PRIMARY KEY,
+        habitat_id TEXT NOT NULL REFERENCES habitats(id) ON DELETE CASCADE,
+        session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
+        text TEXT NOT NULL,
+        provider_json TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('running','completed','failed','cancelled')),
+        created_at TEXT NOT NULL,
+        completed_at TEXT,
+        UNIQUE (habitat_id, id)
+      );
+      INSERT INTO turns_v5 SELECT id, habitat_id, session_id, text, provider_json, status, created_at, completed_at FROM turns;
+      DROP TABLE turns;
+      ALTER TABLE turns_v5 RENAME TO turns;
+      CREATE INDEX turns_habitat ON turns(habitat_id, created_at);
+
+      -- Memory: one row per claim. Forgetting purges text and quote; the row keeps non-content metadata.
+      CREATE TABLE claims (
+        id TEXT PRIMARY KEY,
+        habitat_id TEXT NOT NULL REFERENCES habitats(id) ON DELETE CASCADE,
+        text TEXT NOT NULL,
+        source_kind TEXT NOT NULL,
+        source_id TEXT NOT NULL,
+        source_quote TEXT,
+        author_kind TEXT NOT NULL CHECK (author_kind IN ('person','creature','service','import')),
+        author_id TEXT NOT NULL,
+        observation_class TEXT NOT NULL CHECK (observation_class IN
+          ('user_report','observation','imported_measurement','computed','external_fact','model_inference','symbolic')),
+        domain TEXT NOT NULL,
+        effective_from TEXT,
+        effective_to TEXT,
+        uncertainty TEXT NOT NULL CHECK (uncertainty IN ('low','medium','high')),
+        uncertainty_note TEXT,
+        data_origin TEXT NOT NULL CHECK (data_origin IN ('fictional','owner','public')),
+        sensitivity TEXT NOT NULL CHECK (sensitivity IN ('public','personal','sensitive')),
+        consent_future_use INTEGER NOT NULL CHECK (consent_future_use IN (0,1)),
+        excluded_from_model INTEGER NOT NULL CHECK (excluded_from_model IN (0,1)),
+        status TEXT NOT NULL CHECK (status IN ('active','superseded','withdrawn','forgotten')),
+        status_reason TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE (habitat_id, id)
+      );
+      CREATE INDEX claims_habitat ON claims(habitat_id, status, domain, created_at);
+      CREATE INDEX claims_source ON claims(habitat_id, source_kind, source_id);
+      CREATE VIRTUAL TABLE claims_fts USING fts5(text, content='claims', content_rowid='rowid');
+      CREATE TRIGGER claims_ai AFTER INSERT ON claims BEGIN
+        INSERT INTO claims_fts(rowid, text) VALUES (new.rowid, new.text);
+      END;
+      CREATE TRIGGER claims_ad AFTER DELETE ON claims BEGIN
+        INSERT INTO claims_fts(claims_fts, rowid, text) VALUES ('delete', old.rowid, old.text);
+      END;
+      CREATE TRIGGER claims_au AFTER UPDATE OF text ON claims BEGIN
+        INSERT INTO claims_fts(claims_fts, rowid, text) VALUES ('delete', old.rowid, old.text);
+        INSERT INTO claims_fts(rowid, text) VALUES (new.rowid, new.text);
+      END;
+
+      CREATE TABLE claim_links (
+        id TEXT PRIMARY KEY,
+        habitat_id TEXT NOT NULL,
+        from_claim_id TEXT NOT NULL,
+        to_claim_id TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('supports','supersedes','contradicts','inspired')),
+        note TEXT,
+        created_at TEXT NOT NULL,
+        UNIQUE (habitat_id, from_claim_id, to_claim_id, kind),
+        CHECK (from_claim_id <> to_claim_id),
+        FOREIGN KEY (habitat_id, from_claim_id) REFERENCES claims(habitat_id, id) ON DELETE CASCADE,
+        FOREIGN KEY (habitat_id, to_claim_id) REFERENCES claims(habitat_id, id) ON DELETE CASCADE
+      );
+      CREATE INDEX claim_links_to ON claim_links(habitat_id, to_claim_id);
+
+      -- Work: standing intentions, leased jobs with checkpoints, invitations and quiet hours.
+      CREATE TABLE intentions (
+        id TEXT PRIMARY KEY,
+        habitat_id TEXT NOT NULL REFERENCES habitats(id) ON DELETE CASCADE,
+        actor_id TEXT NOT NULL,
+        outcome TEXT NOT NULL,
+        evidence_json TEXT NOT NULL,
+        trigger_json TEXT NOT NULL,
+        next_check_at TEXT,
+        expires_at TEXT NOT NULL,
+        allowed_capabilities_json TEXT NOT NULL,
+        bound_json TEXT NOT NULL,
+        interruption TEXT NOT NULL CHECK (interruption IN ('invite','respect_quiet_hours','only_when_asked')),
+        status TEXT NOT NULL CHECK (status IN ('active','paused','fulfilled','expired','cancelled')),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE (habitat_id, id)
+      );
+      CREATE INDEX intentions_due ON intentions(status, next_check_at);
+
+      CREATE TABLE jobs (
+        id TEXT PRIMARY KEY,
+        habitat_id TEXT NOT NULL REFERENCES habitats(id) ON DELETE CASCADE,
+        kind TEXT NOT NULL,
+        intention_id TEXT,
+        parent_job_id TEXT,
+        dedupe_key TEXT,
+        status TEXT NOT NULL CHECK (status IN ('queued','leased','succeeded','failed','cancelled')),
+        run_after TEXT NOT NULL,
+        lease_owner TEXT,
+        lease_expires_at TEXT,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        max_attempts INTEGER NOT NULL CHECK (max_attempts > 0),
+        checkpoint_json TEXT,
+        result_json TEXT,
+        last_error TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE (habitat_id, id),
+        CHECK ((status = 'leased') = (lease_owner IS NOT NULL AND lease_expires_at IS NOT NULL)),
+        FOREIGN KEY (habitat_id, intention_id) REFERENCES intentions(habitat_id, id),
+        FOREIGN KEY (habitat_id, parent_job_id) REFERENCES jobs(habitat_id, id)
+      );
+      CREATE UNIQUE INDEX jobs_dedupe ON jobs(habitat_id, dedupe_key) WHERE dedupe_key IS NOT NULL;
+      CREATE INDEX jobs_due ON jobs(status, run_after);
+      CREATE INDEX jobs_lease ON jobs(status, lease_expires_at);
+
+      CREATE TABLE invitations (
+        id TEXT PRIMARY KEY,
+        habitat_id TEXT NOT NULL REFERENCES habitats(id) ON DELETE CASCADE,
+        intention_id TEXT,
+        job_id TEXT,
+        subject TEXT NOT NULL,
+        change_key TEXT NOT NULL,
+        question TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        evidence_json TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('pending','shown','dismissed','snoozed','accepted')),
+        snoozed_until TEXT,
+        created_at TEXT NOT NULL,
+        shown_at TEXT,
+        updated_at TEXT NOT NULL,
+        UNIQUE (habitat_id, id),
+        UNIQUE (habitat_id, subject, change_key),
+        FOREIGN KEY (habitat_id, intention_id) REFERENCES intentions(habitat_id, id),
+        FOREIGN KEY (habitat_id, job_id) REFERENCES jobs(habitat_id, id)
+      );
+      CREATE INDEX invitations_status ON invitations(habitat_id, status, created_at);
+
+      CREATE TABLE quiet_hours (
+        habitat_id TEXT PRIMARY KEY REFERENCES habitats(id) ON DELETE CASCADE,
+        start_local TEXT NOT NULL,
+        end_local TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      -- One durable spending row per provider account, shared by every habitat and grant (micro-USD).
+      CREATE TABLE provider_budgets (
+        account TEXT PRIMARY KEY,
+        max_micros INTEGER NOT NULL CHECK (max_micros > 0),
+        reserved_micros INTEGER NOT NULL DEFAULT 0,
+        spent_micros INTEGER NOT NULL DEFAULT 0,
+        updated_at TEXT NOT NULL,
+        CHECK (reserved_micros >= 0 AND spent_micros >= 0 AND reserved_micros + spent_micros <= max_micros)
+      );
+      INSERT INTO provider_budgets (account, max_micros, updated_at) VALUES ('openai', 10000000, '2026-12-03T00:00:00.000Z');
+      ALTER TABLE inference_usage ADD COLUMN account TEXT;
+    `,
+  },
 ];

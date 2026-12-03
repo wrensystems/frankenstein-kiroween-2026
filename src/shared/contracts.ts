@@ -140,6 +140,13 @@ export const ArtifactKind = z.enum([
   'task', // a proposed or written task / event
   'dream', // a dated dream or journal entry
   'text', // plain or markdown text
+  'tarot', // a versioned-deck draw with a stable draw ID and original prompts
+  'chart', // a data chart with axes, units and a text summary
+  'story', // one node of a branching story or dilemma with meaningful choices
+  'nutrition', // a person-confirmed food item, amount and units
+  'note', // a sourced Markdown note inside a chosen root
+  'research', // a bounded research assignment and its cited findings
+  'invitation', // a quiet question offered by background work, with its reason
 ]);
 export type ArtifactKind = z.infer<typeof ArtifactKind>;
 
@@ -260,6 +267,95 @@ export const TextPayload = z.object({
   body: z.string(),
 });
 
+export const TarotPayload = z.object({
+  deck: z.object({ name: z.string(), version: z.string() }),
+  /** Stable ID of this draw, so the same reading can be reopened and cited. */
+  drawId: Id,
+  spread: z.string(),
+  tradition: z.string(),
+  cards: z
+    .array(
+      z.object({
+        position: z.string(),
+        card: z.string(),
+        arcana: z.enum(['major', 'minor']),
+        suit: z.string().optional(),
+        reversed: z.boolean(),
+        /** Original prompt inviting the person's own interpretation. */
+        prompt: z.string(),
+      }),
+    )
+    .min(1),
+  drawnAt: IsoTime,
+});
+
+const ChartAxis = z.object({ label: z.string(), unit: z.string().optional() });
+export const ChartPayload = z.object({
+  xAxis: ChartAxis,
+  yAxis: ChartAxis,
+  series: z
+    .array(
+      z.object({
+        name: z.string(),
+        /** x is a number or an ISO time; y is null for a gap (missing data stays missing). */
+        points: z.array(z.object({ x: z.union([z.number(), IsoTime]), y: z.number().nullable() })),
+      }),
+    )
+    .min(1),
+  /** Text summary for people who cannot see the chart. */
+  summary: z.string(),
+});
+
+export const StoryPayload = z.object({
+  storyId: Id,
+  nodeId: Id,
+  text: z.string(),
+  choices: z.array(z.object({ id: Id, label: z.string() })),
+  /** Choices taken so far, oldest first. A fictional act is evidence of a game choice only. */
+  path: z.array(z.object({ nodeId: Id, choiceId: Id })).default([]),
+  ending: z.boolean().default(false),
+});
+
+export const NutritionPayload = z.object({
+  food: z.object({ name: z.string(), brand: z.string().optional(), barcode: z.string().optional(), sourceId: z.string().optional() }),
+  amount: z.object({ quantity: z.number().positive(), unit: z.string() }),
+  nutrients: z.array(z.object({ name: z.string(), quantity: z.number().nonnegative(), unit: z.string() })).default([]),
+  /** The person confirmed product, amount and units. A packaging image alone never sets this. */
+  confirmedByPerson: z.boolean(),
+  eatenAt: IsoTime.optional(),
+  /** How the person said they felt: their report, kept apart from measurements. */
+  feeling: z.string().optional(),
+  status: EffectStatus.optional(),
+  externalId: z.string().optional(),
+});
+
+export const NotePayload = z.object({
+  format: z.literal('markdown'),
+  body: z.string(),
+  /** Path relative to the chosen root; never absolute, never escaping it. */
+  path: z.string().optional(),
+  /** Label of the chosen root (not its absolute location). */
+  root: z.string().optional(),
+  sources: z.array(SourceIdentity).default([]),
+});
+
+export const ResearchPayload = z.object({
+  question: z.string(),
+  status: z.enum(['queued', 'running', 'done', 'failed', 'cancelled']),
+  jobId: Id.optional(),
+  summary: z.string().optional(),
+  findings: z.array(z.object({ text: z.string(), citations: z.array(SourceIdentity).min(1) })).default([]),
+});
+
+export const InvitationPayload = z.object({
+  invitationId: Id,
+  question: z.string(),
+  /** Why it appeared, in plain words. */
+  reason: z.string(),
+  evidenceRefs: z.array(Id).default([]),
+  status: z.lazy(() => InvitationStatus),
+});
+
 const artifactBase = {
   /** The store assigns a fresh ID on insert; an organ may pass any placeholder (e.g. the upstream ID). */
   id: Id,
@@ -276,6 +372,13 @@ export const Artifact = z.discriminatedUnion('kind', [
   z.object({ ...artifactBase, kind: z.literal('task'), payload: TaskPayload }),
   z.object({ ...artifactBase, kind: z.literal('dream'), payload: DreamPayload }),
   z.object({ ...artifactBase, kind: z.literal('text'), payload: TextPayload }),
+  z.object({ ...artifactBase, kind: z.literal('tarot'), payload: TarotPayload }),
+  z.object({ ...artifactBase, kind: z.literal('chart'), payload: ChartPayload }),
+  z.object({ ...artifactBase, kind: z.literal('story'), payload: StoryPayload }),
+  z.object({ ...artifactBase, kind: z.literal('nutrition'), payload: NutritionPayload }),
+  z.object({ ...artifactBase, kind: z.literal('note'), payload: NotePayload }),
+  z.object({ ...artifactBase, kind: z.literal('research'), payload: ResearchPayload }),
+  z.object({ ...artifactBase, kind: z.literal('invitation'), payload: InvitationPayload }),
 ]);
 export type Artifact = z.infer<typeof Artifact>;
 export type ArtifactOf<K extends ArtifactKind> = Extract<Artifact, { kind: K }>;
@@ -499,6 +602,36 @@ export type EffectClaimResult =
   | { claimed: true; effect: EffectRecord }
   | { claimed: false; effect: EffectRecord; conflict?: { mismatched: ('capability' | 'destination' | 'payloadFingerprint')[] } };
 
+/**
+ * What an organ's independent, scoped read found for an `unknown` effect.
+ * confirmed: exactly one matching remote object; its significant fields were compared.
+ * absent: proof the write did not apply; the ledger returns the key to claimed (nothing re-sent).
+ * needs_review: the service cannot distinguish outcomes (or several objects match).
+ * still_unknown: the read itself failed; try again on a later startup or tick.
+ */
+export const ReconcileVerdict = z.discriminatedUnion('status', [
+  z.object({ status: z.literal('confirmed'), remoteId: z.string().min(1), remoteUrl: z.string().optional(), detail: z.record(z.string(), z.unknown()).default({}) }),
+  z.object({ status: z.literal('absent'), proof: NonApplicationProof }),
+  z.object({ status: z.literal('needs_review'), detail: z.record(z.string(), z.unknown()).default({}) }),
+  z.object({ status: z.literal('still_unknown'), detail: z.record(z.string(), z.unknown()).default({}) }),
+]);
+export type ReconcileVerdict = z.infer<typeof ReconcileVerdict>;
+
+/** A non-content receipt for one effect, for the turn stream and the shelf. */
+export const Receipt = z.object({
+  effectKey: z.string(),
+  capability: CapabilityName,
+  /** Verb shown to the person: drafted, sent, exported, booked, created, recorded. */
+  verb: z.string(),
+  destination: z.string(),
+  status: EffectState,
+  remoteId: z.string().nullable(),
+  remoteUrl: z.string().nullable(),
+  execution: Execution,
+  at: IsoTime,
+});
+export type Receipt = z.infer<typeof Receipt>;
+
 // ---------------------------------------------------------------------------
 // Organ implementation types (server-side, declared here so the contract is one file)
 // ---------------------------------------------------------------------------
@@ -580,6 +713,13 @@ export interface OrganRegistration<A = unknown, C = unknown> {
 
 export interface Organ<A = unknown, C = unknown> extends OrganRegistration<A, C> {
   run(args: A, ctx: OrganContext): Promise<OrganResult<C>>;
+  /**
+   * OPTIONAL for write/delegate organs: resolve one `unknown` effect of this
+   * capability with an independent scoped read (never a write). The startup
+   * reconciliation runner calls it; ctx.host.approval is absent, so the organ
+   * cannot write here. Adopt only a uniquely matching object.
+   */
+  reconcile?(effect: EffectRecord, ctx: OrganContext): Promise<ReconcileVerdict>;
 }
 
 /** Throw from an organ to return an actionable failure state. */
@@ -634,8 +774,23 @@ export const ProviderInfo = z.object({
   toolCalling: z.boolean().default(false),
   /** Live providers send habitat data off the machine and need explicit approval and a spend ceiling. */
   egress: z.boolean().default(false),
+  /**
+   * Provider account whose durable global budget row (provider_budgets) every
+   * egress call reserves against, across all habitats and grants. Required when egress.
+   */
+  budgetAccount: z.string().optional(),
 });
 export type ProviderInfo = z.infer<typeof ProviderInfo>;
+
+/** The one durable spending row for a provider account (e.g. openai, US$10.00 maximum). */
+export const ProviderBudget = z.object({
+  account: z.string(),
+  maxUsd: z.number(),
+  reservedUsd: z.number(),
+  spentUsd: z.number(),
+  updatedAt: IsoTime,
+});
+export type ProviderBudget = z.infer<typeof ProviderBudget>;
 
 /**
  * Conversation items in the shape of the OpenAI Responses API input (message,
@@ -704,13 +859,42 @@ export const TurnRequest = z.object({
   evidenceIds: z.array(Id).max(50).default([]),
   /** Explicit control: run this capability with these args. */
   invoke: z.object({ capability: CapabilityName, args: z.unknown() }).optional(),
+  /**
+   * Stored media artifact IDs (kind media) the person selected for this turn.
+   * The server resolves them within the session's habitat, checks type, size and
+   * egress consent, and only then supplies image items. Never URLs or bytes.
+   */
+  mediaIds: z.array(Id).max(4).default([]),
 });
-export type TurnRequest = z.infer<typeof TurnRequest>;
+/** What a client sends (defaults may be omitted); the server reads TurnRequest.parse output. */
+export type TurnRequest = z.input<typeof TurnRequest>;
 
+/** Background work as the turn stream reports it. */
+export const WorkUpdate = z.object({
+  jobId: Id,
+  kind: z.string(),
+  status: z.lazy(() => JobStatus),
+  intentionId: Id.nullable().optional(),
+  /** Plain words: what happened and what comes next. */
+  note: z.string(),
+});
+export type WorkUpdate = z.infer<typeof WorkUpdate>;
+
+/**
+ * NDJSON events of POST /api/turns. `text` is a whole creature message (persisted);
+ * `text.delta` streams part of the message that follows as `text`. Tool start and
+ * result are tool.started and tool.completed / tool.failed.
+ */
 export const TurnEvent = z.discriminatedUnion('type', [
   z.object({ type: z.literal('turn.accepted'), turnId: Id, habitatId: Id, at: IsoTime }),
   z.object({ type: z.literal('inference'), provider: ProviderInfo }),
+  z.object({ type: z.literal('text.delta'), delta: z.string() }),
   z.object({ type: z.literal('text'), text: z.string() }),
+  /** A proposed write/delegation is waiting for the person's approval of this exact preview. */
+  z.object({ type: z.literal('approval.required'), callId: Id, approval: ApprovalRecord }),
+  z.object({ type: z.literal('work'), work: WorkUpdate }),
+  z.object({ type: z.literal('receipt'), callId: Id.optional(), receipt: Receipt }),
+  z.object({ type: z.literal('turn.cancelled'), turnId: Id, at: IsoTime, reason: z.string() }),
   z.object({ type: z.literal('tool.proposed'), callId: Id, capability: CapabilityName, args: z.unknown() }),
   z.object({ type: z.literal('tool.started'), callId: Id }),
   z.object({ type: z.literal('tool.completed'), callId: Id, provenance: Provenance }),
@@ -796,6 +980,19 @@ export const ApiPaths = {
   inferenceGrants: '/api/inference/grants', // GET -> { grants }; POST InferenceGrantRequest -> InferenceGrant
   media: '/api/media', // POST multipart (field "file") -> MediaUploadResponse
   mediaContent: '/api/media/:mediaId', // GET -> the bytes, same origin, habitat-scoped
+  cancelTurn: '/api/turns/:turnId/cancel', // POST -> 202 { turnId } (stub until the live loop: 501)
+  // Memory lane (src/server/memory/**, routes/memory.ts)
+  recall: '/api/memory/recall', // POST RetrievalQuery -> RetrievalResult
+  claims: '/api/memory/claims', // GET ?status&domain -> { claims: ClaimRecord[] }; POST ClaimInput -> ClaimRecord
+  claim: '/api/memory/claims/:claimId', // GET -> ClaimDetail ("Why did you bring that up?")
+  claimAction: '/api/memory/claims/:claimId/actions', // POST ClaimAction -> ClaimDetail
+  // Work lane (src/server/work/**, routes/work.ts)
+  intentions: '/api/work/intentions', // GET -> { intentions }; POST IntentionInput -> IntentionRecord
+  intention: '/api/work/intentions/:intentionId', // GET -> IntentionRecord; POST IntentionAction -> IntentionRecord
+  jobs: '/api/work/jobs', // GET ?status -> { jobs: JobRecord[] }
+  invitations: '/api/invitations', // GET -> { invitations: InvitationRecord[] } (due and shown)
+  invitation: '/api/invitations/:invitationId', // POST InvitationAction -> InvitationRecord
+  quietHours: '/api/invitations/quiet-hours', // GET -> QuietHours | null; PUT QuietHours -> QuietHours
 } as const;
 
 /** Error body for every non-2xx JSON response. */
@@ -823,7 +1020,7 @@ export type ToolCallRecord = z.infer<typeof ToolCallRecord>;
 export const TurnRecord = z.object({
   id: Id,
   habitatId: Id,
-  status: z.enum(['running', 'completed', 'failed']),
+  status: z.enum(['running', 'completed', 'failed', 'cancelled']),
   provider: ProviderInfo,
   createdAt: IsoTime,
   completedAt: IsoTime.nullable(),
@@ -874,3 +1071,307 @@ export type MediaUploadFields = z.infer<typeof MediaUploadFields>;
 /** Response: a stored media artifact whose payload.ref is ApiPaths.mediaContent for its ID. */
 export const MediaUploadResponse = z.object({ mediaId: Id, stored: StoredArtifact });
 export type MediaUploadResponse = z.infer<typeof MediaUploadResponse>;
+
+// ---------------------------------------------------------------------------
+// Memory: claims a person can correct (table claims, claim_links, claims_fts)
+// ---------------------------------------------------------------------------
+
+/** How a claim is known. Symbolic interpretation and model inference are never facts about the person. */
+export const ObservationClass = z.enum([
+  'user_report', // the person said it
+  'observation', // a sensor or capture observed it
+  'imported_measurement', // imported from a file or service with units
+  'computed', // a local computation produced it (ephemeris, sums)
+  'external_fact', // sourced from a public service
+  'model_inference', // a model guessed it; never stored as a user report
+  'symbolic', // a symbolic or conjectural interpretation (tarot, astrology, myth)
+]);
+export type ObservationClass = z.infer<typeof ObservationClass>;
+
+/** active: may be retrieved. superseded: a correction replaced it. withdrawn: the person took it back. forgotten: content purged. */
+export const ClaimStatus = z.enum(['active', 'superseded', 'withdrawn', 'forgotten']);
+export type ClaimStatus = z.infer<typeof ClaimStatus>;
+
+/** Allowed status moves. forgotten is final: its text is already purged. */
+export const CLAIM_TRANSITIONS: Record<ClaimStatus, readonly ClaimStatus[]> = {
+  active: ['superseded', 'withdrawn', 'forgotten'],
+  superseded: ['active', 'withdrawn', 'forgotten'],
+  withdrawn: ['active', 'forgotten'],
+  forgotten: [],
+};
+
+/** from -> to. "A supersedes B" means A corrects B. */
+export const ClaimLinkKind = z.enum(['supports', 'supersedes', 'contradicts', 'inspired']);
+export type ClaimLinkKind = z.infer<typeof ClaimLinkKind>;
+
+/** Where a claim came from inside the habitat (resolved server-side; never authority). */
+export const ClaimSource = z.object({
+  kind: z.enum(['turn_message', 'turn', 'artifact', 'tool_call', 'import', 'claim']),
+  id: Id,
+  /** Short excerpt of the source. Purged when the claim is forgotten. */
+  quote: z.string().max(1000).optional(),
+});
+export type ClaimSource = z.infer<typeof ClaimSource>;
+
+export const ClaimAuthor = z.object({ kind: z.enum(['person', 'creature', 'service', 'import']), id: Id });
+export type ClaimAuthor = z.infer<typeof ClaimAuthor>;
+
+/** When the claim is true: an instant, or an interval (to null = still ongoing). */
+export const EffectiveTime = z.union([z.object({ at: IsoTime }), z.object({ from: IsoTime, to: IsoTime.nullable() })]);
+export type EffectiveTime = z.infer<typeof EffectiveTime>;
+
+export const ClaimInput = z.object({
+  text: z.string().trim().min(1).max(2000),
+  source: ClaimSource,
+  author: ClaimAuthor,
+  observationClass: ObservationClass,
+  /** Faculty or topic, e.g. dreams, food, sleep, interests, sky. */
+  domain: z.string().regex(/^[a-z][a-z0-9_.-]{0,63}$/),
+  effective: EffectiveTime.nullable().default(null),
+  uncertainty: z.enum(['low', 'medium', 'high']).default('low'),
+  uncertaintyNote: z.string().max(500).optional(),
+  dataOrigin: DataOrigin,
+  sensitivity: Sensitivity.default('personal'),
+  /** The person allows this claim to be used in later encounters. */
+  consentFutureUse: z.boolean(),
+  /** Never disclosed to an inference provider, even when retrieved. */
+  excludedFromModel: z.boolean().default(false),
+});
+export type ClaimInput = z.input<typeof ClaimInput>;
+
+export const ClaimRecord = ClaimInput.extend({
+  /** Empty once the claim is forgotten: the content is purged, the row keeps non-content metadata. */
+  text: z.string().max(2000),
+  id: Id,
+  habitatId: Id,
+  status: ClaimStatus,
+  statusReason: z.string().nullable(),
+  createdAt: IsoTime,
+  updatedAt: IsoTime,
+});
+export type ClaimRecord = z.infer<typeof ClaimRecord>;
+
+export const ClaimLink = z.object({
+  id: Id,
+  habitatId: Id,
+  fromClaimId: Id,
+  toClaimId: Id,
+  kind: ClaimLinkKind,
+  note: z.string().nullable(),
+  createdAt: IsoTime,
+});
+export type ClaimLink = z.infer<typeof ClaimLink>;
+
+/** One FTS5 hit from Store.searchClaims, before any policy filtering. bm25: lower is better. */
+export interface ClaimHit {
+  claim: ClaimRecord;
+  bm25: number;
+}
+
+/** What retrieval may use. The memory lane applies these; the store only searches. */
+export const RetrievalQuery = z.object({
+  text: z.string().trim().min(1).max(4000),
+  domains: z.array(z.string()).max(20).optional(),
+  /** Point in time the turn is about; claims effective elsewhere are withheld. Default: now. */
+  at: IsoTime.optional(),
+  /** Retrieval for a provider call: also withhold excludedFromModel claims. */
+  forProvider: z.boolean().default(false),
+  limit: z.number().int().positive().max(50).default(12),
+});
+export type RetrievalQuery = z.input<typeof RetrievalQuery>;
+
+/** Why a claim was brought up: the answer to "Why did you bring that up?". */
+export const RetrievalWhy = z.object({
+  reason: z.enum(['text_match', 'linked', 'correction']),
+  /** Query terms that matched (text_match). */
+  matchedTerms: z.array(z.string()).default([]),
+  /** The claim and link that pulled this one in (linked, correction). */
+  via: z.object({ claimId: Id, link: ClaimLinkKind }).optional(),
+  /** One plain sentence for the person, naming source and time. */
+  explanation: z.string(),
+});
+export type RetrievalWhy = z.infer<typeof RetrievalWhy>;
+
+export const RetrievedClaim = z.object({
+  claim: ClaimRecord,
+  why: RetrievalWhy,
+  /** Links touching this claim, both directions. */
+  links: z.array(ClaimLink).default([]),
+  rank: z.number(),
+});
+export type RetrievedClaim = z.infer<typeof RetrievedClaim>;
+
+export const WithheldReason = z.enum(['no_consent', 'excluded_from_model', 'superseded', 'withdrawn', 'forgotten', 'out_of_time', 'out_of_scope']);
+export type WithheldReason = z.infer<typeof WithheldReason>;
+
+export const RetrievalResult = z.object({
+  habitatId: Id,
+  query: z.object({ text: z.string(), at: IsoTime, forProvider: z.boolean() }),
+  claims: z.array(RetrievedClaim),
+  /** Matches that were filtered out, by ID and reason only (no content). */
+  withheld: z.array(z.object({ claimId: Id, reason: WithheldReason })).default([]),
+  /** Conflicting active claims both cited: the creature should ask. */
+  conflicts: z.array(z.object({ a: Id, b: Id })).default([]),
+  retrievedAt: IsoTime,
+});
+export type RetrievalResult = z.infer<typeof RetrievalResult>;
+
+/** GET ApiPaths.claim: the claim, its links and the linked claims (one hop). */
+export const ClaimDetail = z.object({ claim: ClaimRecord, links: z.array(ClaimLink), linked: z.array(ClaimRecord) });
+export type ClaimDetail = z.infer<typeof ClaimDetail>;
+
+/** POST ApiPaths.claimAction: remember, correct, forget, withdraw, exclude or include. */
+export const ClaimAction = z.discriminatedUnion('action', [
+  z.object({ action: z.literal('remember') }), // consentFutureUse = true
+  z.object({ action: z.literal('correct'), text: z.string().trim().min(1).max(2000) }), // new user_report supersedes this
+  z.object({ action: z.literal('withdraw'), reason: z.string().max(500).optional() }),
+  z.object({ action: z.literal('forget') }), // purge content, keep non-content metadata
+  z.object({ action: z.literal('exclude_from_model') }),
+  z.object({ action: z.literal('include_in_model') }),
+]);
+export type ClaimAction = z.infer<typeof ClaimAction>;
+
+/**
+ * Retrieval service. The memory lane implements it as the default export of
+ * src/server/memory/index.ts: `(store: Store) => Recall`. The turn loop calls
+ * it before every provider call; without it, boot installs an empty recall.
+ */
+export interface Recall {
+  readonly ready: boolean;
+  retrieve(habitatId: string, query: RetrievalQuery): RetrievalResult | Promise<RetrievalResult>;
+}
+
+// ---------------------------------------------------------------------------
+// Work: standing intentions, leased jobs, invitations (tables intentions, jobs, invitations, quiet_hours)
+// ---------------------------------------------------------------------------
+
+export const IntentionStatus = z.enum(['active', 'paused', 'fulfilled', 'expired', 'cancelled']);
+export type IntentionStatus = z.infer<typeof IntentionStatus>;
+
+/** invite: may offer at any time; respect_quiet_hours: never inside quiet hours; only_when_asked: hold until the person opens it. */
+export const InterruptionPreference = z.enum(['invite', 'respect_quiet_hours', 'only_when_asked']);
+export type InterruptionPreference = z.infer<typeof InterruptionPreference>;
+
+export const IntentionTrigger = z.discriminatedUnion('kind', [
+  /** Check again at nextCheckAt (and every `everyMinutes` after, if set). */
+  z.object({ kind: z.literal('time'), everyMinutes: z.number().int().positive().max(10_080).optional(), description: z.string() }),
+  /** Check when evidence in this domain changes. */
+  z.object({ kind: z.literal('change'), domain: z.string(), description: z.string() }),
+]);
+export type IntentionTrigger = z.infer<typeof IntentionTrigger>;
+
+export const IntentionInput = z.object({
+  outcome: z.string().trim().min(1).max(1000),
+  /** Claim or artifact IDs this intention rests on. */
+  evidenceRefs: z.array(Id).max(50).default([]),
+  trigger: IntentionTrigger,
+  nextCheckAt: IsoTime.nullable(),
+  expiresAt: IsoTime,
+  /** Capabilities background work may call for this intention; anything else is refused. */
+  allowedCapabilities: z.array(CapabilityName).max(20),
+  bound: z.object({
+    maxCostUsd: z.number().nonnegative().max(10),
+    maxDurationMs: z.number().int().positive().max(3_600_000),
+    maxCalls: z.number().int().positive().max(50),
+  }),
+  interruption: InterruptionPreference.default('respect_quiet_hours'),
+});
+export type IntentionInput = z.input<typeof IntentionInput>;
+
+export const IntentionRecord = IntentionInput.extend({
+  id: Id,
+  habitatId: Id,
+  actorId: Id,
+  status: IntentionStatus,
+  createdAt: IsoTime,
+  updatedAt: IsoTime,
+});
+export type IntentionRecord = z.infer<typeof IntentionRecord>;
+
+export const IntentionAction = z.discriminatedUnion('action', [
+  z.object({ action: z.literal('pause') }),
+  z.object({ action: z.literal('resume') }),
+  z.object({ action: z.literal('cancel') }),
+]);
+export type IntentionAction = z.infer<typeof IntentionAction>;
+
+export const JobStatus = z.enum(['queued', 'leased', 'succeeded', 'failed', 'cancelled']);
+export type JobStatus = z.infer<typeof JobStatus>;
+
+export const JobInput = z.object({
+  /** What runs it, e.g. intention.check, research.assignment, effect.reconcile. */
+  kind: z.string().regex(/^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*$/),
+  intentionId: Id.nullable().default(null),
+  parentJobId: Id.nullable().default(null),
+  /** One job per logical piece of work (unique per habitat), e.g. "intention:<id>:<changeKey>". */
+  dedupeKey: z.string().min(1).max(300).nullable().default(null),
+  runAfter: IsoTime.optional(),
+  maxAttempts: z.number().int().positive().max(10).default(3),
+  checkpoint: z.unknown().optional(),
+});
+export type JobInput = z.input<typeof JobInput>;
+
+export const JobRecord = z.object({
+  id: Id,
+  habitatId: Id,
+  kind: z.string(),
+  intentionId: Id.nullable(),
+  parentJobId: Id.nullable(),
+  dedupeKey: z.string().nullable(),
+  status: JobStatus,
+  runAfter: IsoTime,
+  leaseOwner: z.string().nullable(),
+  leaseExpiresAt: IsoTime.nullable(),
+  attempts: z.number().int().nonnegative(),
+  maxAttempts: z.number().int().positive(),
+  /** Stored after each meaningful result; a fresh executor resumes from it. */
+  checkpoint: z.unknown().nullable(),
+  result: z.unknown().nullable(),
+  lastError: z.string().nullable(),
+  createdAt: IsoTime,
+  updatedAt: IsoTime,
+});
+export type JobRecord = z.infer<typeof JobRecord>;
+
+export const InvitationStatus = z.enum(['pending', 'shown', 'dismissed', 'snoozed', 'accepted']);
+export type InvitationStatus = z.infer<typeof InvitationStatus>;
+
+export const InvitationInput = z.object({
+  intentionId: Id.nullable().default(null),
+  jobId: Id.nullable().default(null),
+  /** What it is about; a dismissed subject stays quiet until reopened or its condition changes. */
+  subject: z.string().min(1).max(200),
+  /** The material change that justifies asking. One invitation per (subject, changeKey). */
+  changeKey: z.string().min(1).max(300),
+  question: z.string().trim().min(1).max(500),
+  reason: z.string().trim().min(1).max(500),
+  evidenceRefs: z.array(Id).max(50).default([]),
+});
+export type InvitationInput = z.input<typeof InvitationInput>;
+
+export const InvitationRecord = InvitationInput.extend({
+  id: Id,
+  habitatId: Id,
+  status: InvitationStatus,
+  snoozedUntil: IsoTime.nullable(),
+  createdAt: IsoTime,
+  shownAt: IsoTime.nullable(),
+  updatedAt: IsoTime,
+});
+export type InvitationRecord = z.infer<typeof InvitationRecord>;
+
+export const InvitationAction = z.discriminatedUnion('action', [
+  z.object({ action: z.literal('shown') }),
+  z.object({ action: z.literal('dismiss') }),
+  z.object({ action: z.literal('snooze'), until: IsoTime }),
+  z.object({ action: z.literal('accept') }),
+  z.object({ action: z.literal('reopen') }),
+]);
+export type InvitationAction = z.infer<typeof InvitationAction>;
+
+/** Local wall-clock quiet hours in the habitat's zone; may wrap midnight (22:00-07:00). */
+export const QuietHours = z.object({
+  start: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
+  end: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
+});
+export type QuietHours = z.infer<typeof QuietHours>;

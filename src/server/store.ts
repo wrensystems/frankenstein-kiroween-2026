@@ -24,8 +24,14 @@ import {
   type CacheEntry,
   type Failure,
   type ProviderInfo,
+  ProviderBudget,
+  type EffectState,
+  type IntentionRecord,
+  type JobRecord,
 } from '../shared/contracts';
 import { migrations } from './migrations';
+import { memoryStore, type MemoryStore } from './store-memory';
+import { dueIntentions, expireIntentions, leaseJobs, workStore, type WorkStore } from './store-work';
 
 export type Db = Database.Database;
 
@@ -148,7 +154,7 @@ export class Store {
       .run(turnId, habitatId, text, this.iso());
   }
 
-  finishTurn(habitatId: string, turnId: string, status: 'completed' | 'failed'): void {
+  finishTurn(habitatId: string, turnId: string, status: 'completed' | 'failed' | 'cancelled'): void {
     this.db.prepare(`UPDATE turns SET status = ?, completed_at = ? WHERE habitat_id = ? AND id = ?`).run(status, this.iso(), habitatId, turnId);
   }
 
@@ -405,8 +411,8 @@ export class Store {
 
   /**
    * Startup sweep: no process owns a `dispatched` effect after a restart, so
-   * its outcome is unknown. shortcut: scoped reconciliation reads that resolve
-   * unknown effects arrive with the due-work tick (Campaign 005).
+   * its outcome is unknown. boot then runs reconcileUnknownEffects
+   * (src/server/reconcile.ts), which asks each organ's reconcile() for a scoped read.
    */
   markInterruptedDispatches(): number {
     return this.db
@@ -416,6 +422,34 @@ export class Store {
          WHERE status = 'dispatched'`,
       )
       .run(this.iso()).changes;
+  }
+
+  /** Effects in one state across every habitat, oldest first (the startup reconciliation runner reads `unknown`). */
+  effectsInState(status: EffectState, limit = 100): EffectRecord[] {
+    return (this.db.prepare(`SELECT * FROM effects WHERE status = ? ORDER BY updated_at, rowid LIMIT ?`).all(status, limit) as EffectRow[]).map(rowToEffect);
+  }
+
+  // --- memory and work (habitat-bound accessors; see store-memory.ts, store-work.ts) ---
+
+  memory(habitatId: string): MemoryStore {
+    return memoryStore(this.db, habitatId, () => this.iso());
+  }
+
+  work(habitatId: string): WorkStore {
+    return workStore(this.db, habitatId, () => this.iso());
+  }
+
+  /** Lease due or lease-expired jobs across habitats for `owner` (see leaseJobs). */
+  leaseJobs(owner: string, opts: { leaseMs: number; limit?: number; kinds?: string[] }): JobRecord[] {
+    return leaseJobs(this.db, this.iso(), owner, opts);
+  }
+
+  dueIntentions(limit?: number): IntentionRecord[] {
+    return dueIntentions(this.db, this.iso(), limit);
+  }
+
+  expireIntentions(): number {
+    return expireIntentions(this.db, this.iso());
   }
 
   // --- approvals ---------------------------------------------------------------
@@ -488,8 +522,13 @@ export class Store {
     return (this.db.prepare(`SELECT * FROM inference_grants WHERE habitat_id = ? ORDER BY created_at DESC`).all(habitatId) as GrantRow[]).map(rowToGrant);
   }
 
-  /** Reserve `usd` against an active, unexpired grant for this provider, atomically. */
-  reserveInference(habitatId: string, providerId: string, usd: number, turnId: string | null): EgressReservation | undefined {
+  /**
+   * Reserve `usd` against an active, unexpired grant for this provider AND the
+   * provider account's global budget row, in one immediate transaction with the
+   * usage row. Either both have room or nothing is reserved. No budget row for
+   * the account means no egress.
+   */
+  reserveInference(habitatId: string, providerId: string, account: string, usd: number, turnId: string | null): EgressReservation | undefined {
     const micros = Math.round(usd * 1e6);
     const at = this.iso();
     return this.db.transaction(() => {
@@ -500,13 +539,30 @@ export class Store {
         )
         .get(habitatId, providerId, at, micros) as { id: string } | undefined;
       if (!g) return undefined;
+      const budget = this.db
+        .prepare(
+          `UPDATE provider_budgets SET reserved_micros = reserved_micros + ?, updated_at = ?
+           WHERE account = ? AND reserved_micros + spent_micros + ? <= max_micros`,
+        )
+        .run(micros, at, account, micros).changes;
+      if (budget !== 1) return undefined;
       this.db.prepare(`UPDATE inference_grants SET reserved_micros = reserved_micros + ? WHERE habitat_id = ? AND id = ?`).run(micros, habitatId, g.id);
       const usageId = `use_${randomUUID()}`;
       this.db
-        .prepare(`INSERT INTO inference_usage (id, habitat_id, grant_id, turn_id, reserved_micros, status, created_at) VALUES (?, ?, ?, ?, ?, 'reserved', ?)`)
-        .run(usageId, habitatId, g.id, turnId, micros, at);
+        .prepare(`INSERT INTO inference_usage (id, habitat_id, grant_id, turn_id, reserved_micros, status, created_at, account) VALUES (?, ?, ?, ?, ?, 'reserved', ?, ?)`)
+        .run(usageId, habitatId, g.id, turnId, micros, at, account);
       return EgressReservation.parse({ grantId: g.id, usageId, providerId, reservedUsd: micros / 1e6 });
-    })();
+    }).immediate();
+  }
+
+  /** The durable global spending row for a provider account. */
+  providerBudget(account: string): ProviderBudget | undefined {
+    const r = this.db.prepare(`SELECT * FROM provider_budgets WHERE account = ?`).get(account) as
+      | { account: string; max_micros: number; reserved_micros: number; spent_micros: number; updated_at: string }
+      | undefined;
+    return r
+      ? ProviderBudget.parse({ account: r.account, maxUsd: r.max_micros / 1e6, reservedUsd: r.reserved_micros / 1e6, spentUsd: r.spent_micros / 1e6, updatedAt: r.updated_at })
+      : undefined;
   }
 
   /**
@@ -516,8 +572,8 @@ export class Store {
   settleInference(habitatId: string, usageId: string, usage: { inputTokens?: number; outputTokens?: number; costUsd?: number }): void {
     const at = this.iso();
     this.db.transaction(() => {
-      const u = this.db.prepare(`SELECT grant_id, reserved_micros, status FROM inference_usage WHERE habitat_id = ? AND id = ?`).get(habitatId, usageId) as
-        | { grant_id: string; reserved_micros: number; status: string }
+      const u = this.db.prepare(`SELECT grant_id, reserved_micros, status, account FROM inference_usage WHERE habitat_id = ? AND id = ?`).get(habitatId, usageId) as
+        | { grant_id: string; reserved_micros: number; status: string; account: string | null }
         | undefined;
       if (!u || u.status !== 'reserved') return;
       if (usage.costUsd === undefined) {
@@ -534,7 +590,12 @@ export class Store {
       this.db
         .prepare(`UPDATE inference_grants SET reserved_micros = reserved_micros - ?, spent_micros = spent_micros + ? WHERE habitat_id = ? AND id = ?`)
         .run(u.reserved_micros, cost, habitatId, u.grant_id);
-    })();
+      if (u.account) {
+        this.db
+          .prepare(`UPDATE provider_budgets SET reserved_micros = reserved_micros - ?, spent_micros = spent_micros + ?, updated_at = ? WHERE account = ?`)
+          .run(u.reserved_micros, cost, at, u.account);
+      }
+    }).immediate();
   }
 
   // --- habitat switching and reset ------------------------------------------
@@ -543,9 +604,12 @@ export class Store {
     this.db.prepare(`UPDATE sessions SET habitat_id = ?, last_seen_at = ? WHERE id = ?`).run(habitatId, this.iso(), sessionId);
   }
 
-  /** Remove every encounter and artifact of one habitat. The caller reseeds it. */
+  /** Remove every encounter, artifact, claim and piece of work of one habitat. Effects stay. The caller reseeds it. */
   clearHabitat(habitatId: string): { turns: number; artifacts: number } {
     return this.db.transaction(() => {
+      for (const table of ['invitations', 'jobs', 'intentions', 'claims', 'quiet_hours']) {
+        this.db.prepare(`DELETE FROM ${table} WHERE habitat_id = ?`).run(habitatId);
+      }
       const artifacts = this.db.prepare(`DELETE FROM artifacts WHERE habitat_id = ?`).run(habitatId).changes;
       const turns = this.db.prepare(`DELETE FROM turns WHERE habitat_id = ?`).run(habitatId).changes;
       return { turns, artifacts };
