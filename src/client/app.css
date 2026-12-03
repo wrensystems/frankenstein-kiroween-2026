@@ -1,94 +1,338 @@
-/* Structural layout only. Colours, type and the creature belong to src/client/theme/
-   (identity specialist), which can override these custom properties. */
-:root {
-  --fk-ink: #1d1b18;
-  --fk-paper: #f4efe4;
-  --fk-accent: #a8582e;
-  --fk-muted: #5f5a52;
-  color: var(--fk-ink);
-  background: var(--fk-paper);
-  font-family: system-ui, sans-serif;
-  line-height: 1.45;
-}
+/*
+ * Layout of the table: a thin masthead, the creature beside one continuing
+ * exchange, and a message box that stays within reach. Colour, type and motion
+ * come from theme/tokens.css. There are no panels, cards in rows or sidebars of
+ * controls: the exchange is the page.
+ */
 
-body {
-  margin: 0;
+.table {
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+  min-height: 100dvh;
 }
-
-.encounter {
-  max-width: 64rem;
-  margin: 0 auto;
-  padding: 1rem;
+.table--plain {
   display: grid;
-  gap: 1rem;
+  place-items: center;
+  padding: var(--gutter);
 }
 
-.badge {
-  display: inline-block;
-  padding: 0 0.4em;
-  border: 1px solid currentColor;
-  border-radius: 0.25em;
-  font-size: 0.85em;
-}
+/* ---------- Masthead ---------- */
 
-.transcript {
-  list-style: none;
-  padding: 0;
-  margin: 0;
-  display: grid;
-  gap: 0.75rem;
-}
-
-.entry-person p {
-  font-weight: 600;
-}
-
-.entry-status p {
-  color: var(--fk-muted);
-}
-
-.artifact {
-  margin: 0;
-}
-
-.artifact-image img {
-  width: 100%;
-  max-width: 843px;
-  height: auto;
-  display: block;
-}
-
-.provenance {
-  font-size: 0.9em;
-  color: var(--fk-muted);
-}
-
-.provenance p {
-  margin: 0.2em 0;
-}
-
-.composer {
-  display: grid;
-  gap: 0.5rem;
-}
-
-.composer textarea {
-  font: inherit;
-  padding: 0.5rem;
-}
-
-.controls {
+.mast {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.5rem;
+  align-items: center;
+  gap: var(--space-2) var(--space-4);
+  width: 100%;
+  max-width: calc(var(--exhibit-wide) + 12rem);
+  margin-inline: auto;
+  padding: var(--space-3) var(--gutter);
 }
-
-button {
+.mast__name {
+  font-size: var(--text-lg);
+  font-style: italic;
+  letter-spacing: 0.01em;
+}
+.mast__where {
+  margin: 0 auto 0 0;
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+}
+.mast__place {
+  padding: var(--space-2) 0;
+  min-height: var(--target-min);
   font: inherit;
-  padding: 0.4rem 0.8rem;
+  color: inherit;
+  background: none;
+  border: 0;
+  text-decoration: underline dotted;
+  text-underline-offset: 0.2em;
+  cursor: pointer;
+}
+.mast__tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
 }
 
-:focus-visible {
-  outline: 3px solid var(--fk-accent);
-  outline-offset: 2px;
+/* ---------- The encounter ---------- */
+
+.encounter {
+  flex: 1;
+  display: grid;
+  grid-template-columns: 9rem minmax(0, 1fr);
+  align-items: start;
+  gap: var(--space-6);
+  width: 100%;
+  max-width: calc(var(--exhibit-wide) + 12rem);
+  margin-inline: auto;
+  padding: var(--space-4) var(--gutter) var(--space-7);
+}
+
+.presence {
+  position: sticky;
+  top: var(--space-4);
+  display: grid;
+  justify-items: center;
+  gap: var(--space-2);
+  text-align: center;
+}
+.presence .creature {
+  --creature-size: 8.5rem;
+}
+.presence__voice {
+  margin: 0;
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+}
+
+.exchange {
+  min-width: 0;
+}
+.exchange--arrival {
+  min-height: 50vh;
+  display: grid;
+  align-content: center;
+}
+.exchange__list {
+  display: grid;
+  gap: var(--space-5);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* Words. The person's sit to the right on a plain slip; the creature's carry a stitched margin. */
+.line {
+  max-width: var(--encounter-width);
+}
+.line p {
+  margin: 0;
+}
+.line--person {
+  width: fit-content;
+  margin-left: auto;
+  padding: var(--space-3) var(--space-4);
+  background: var(--bg-sunken);
+  border-radius: var(--radius-card);
+}
+.line--creature {
+  padding-left: var(--space-4);
+  border-left: var(--stitch-width) dashed var(--stitch);
+}
+
+.notice {
+  margin: 0;
+}
+
+/* A step the creature takes for the person */
+.step {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+}
+.step .marginalia,
+.step p {
+  margin: 0;
+}
+.step--failed {
+  display: grid;
+  justify-items: start;
+  padding: var(--space-4);
+  border: 1.5px solid var(--status-failed);
+  border-radius: var(--radius-card);
+  background: var(--bg-raised);
+}
+.step--done {
+  color: var(--text-muted);
+}
+.step--done .marginalia {
+  font-size: var(--text-base);
+  color: var(--text-muted);
+}
+
+/* Things that arrived together */
+.spread {
+  display: grid;
+  gap: var(--space-4);
+}
+.spread__label {
+  margin: 0;
+}
+.spread__footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--space-3);
+}
+
+/* ---------- Arrival ---------- */
+
+.arrival {
+  display: grid;
+  gap: var(--space-5);
+  max-width: var(--encounter-width);
+}
+.arrival__line {
+  font-size: var(--text-2xl);
+  line-height: 1.1;
+}
+.arrival__aside {
+  margin: 0;
+}
+.arrival__ways {
+  display: grid;
+  gap: var(--space-4);
+  justify-items: start;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.arrival__way-note {
+  margin: 0;
+  color: var(--text-muted);
+}
+.arrival__find {
+  display: grid;
+  gap: var(--space-2);
+}
+.arrival__find label {
+  font-weight: var(--weight-strong);
+}
+.arrival__find-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.arrival__find-row .field {
+  flex: 1 1 16rem;
+  width: auto;
+}
+.arrival__honest {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+}
+
+/* ---------- Message box ---------- */
+
+.composer-bar {
+  position: sticky;
+  bottom: 0;
+  z-index: var(--z-raised);
+  padding: var(--space-3) 0 calc(var(--space-3) + env(safe-area-inset-bottom, 0px));
+  background: var(--bg);
+  border-top: var(--stitch-width) dashed var(--stitch);
+}
+.composer {
+  display: grid;
+  gap: var(--space-2);
+  width: 100%;
+  max-width: calc(var(--exhibit-wide) + 12rem);
+  margin-inline: auto;
+  padding: 0 var(--gutter) 0 calc(var(--gutter) + 9rem + var(--space-6));
+}
+.composer__text {
+  resize: vertical;
+  line-height: var(--leading-snug);
+}
+.composer__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+}
+.composer__hint {
+  margin: 0;
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+}
+.composer__send {
+  display: flex;
+  gap: var(--space-2);
+  margin-left: auto;
+}
+.composer__attached {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.composer__remove {
+  min-width: 1.75rem;
+  min-height: 1.75rem;
+  color: inherit;
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+.composer__tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+.composer__tools-note {
+  flex-basis: 100%;
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+}
+
+/* ---------- Narrow screens: the creature rides above the exchange ---------- */
+
+@media (max-width: 52rem) {
+  .encounter {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-3);
+    padding-top: 0;
+  }
+  .presence {
+    top: 0;
+    z-index: var(--z-raised);
+    grid-auto-flow: column;
+    justify-content: start;
+    align-items: center;
+    gap: var(--space-4);
+    padding: var(--space-2) 0;
+    text-align: left;
+    background: var(--bg);
+    border-bottom: var(--stitch-width) dashed var(--stitch);
+  }
+  .presence .creature {
+    --creature-size: 4.25rem;
+    flex-direction: row;
+    gap: var(--space-3);
+  }
+  .composer {
+    padding-left: var(--gutter);
+  }
+  .composer__hint,
+  .composer__tools-note {
+    display: none;
+  }
+  /* Keep the bar short so the exchange stays in view; it grows with what is typed where supported. */
+  .composer__text {
+    height: 3.25rem;
+    min-height: 0;
+    max-height: 9rem;
+    field-sizing: content;
+  }
+  .line--person {
+    margin-left: var(--space-5);
+  }
+}
+
+@media (max-width: 30rem) {
+  .composer__send {
+    margin-left: 0;
+    width: 100%;
+  }
+  .composer__send .btn {
+    flex: 1;
+  }
 }

@@ -1,0 +1,59 @@
+.wcwd__voice {
+  margin: 0 0 var(--space-5);
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+}
+.wcwd__group {
+  margin-bottom: var(--space-6);
+}
+.wcwd__faculty {
+  margin-bottom: var(--space-3);
+  color: var(--accent-text);
+  font-style: italic;
+}
+.wcwd__list {
+  display: grid;
+  gap: var(--space-4);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.cap {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-4);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+}
+.cap__title {
+  font-size: var(--text-base);
+}
+.cap__what,
+.cap__next {
+  margin: 0;
+}
+.cap__next {
+  font-weight: var(--weight-strong);
+}
+.cap__facts {
+  display: grid;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--text-sm);
+}
+.cap__detail {
+  color: var(--text-muted);
+}
+.cap__try {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+.cap__try .field {
+  flex: 1 1 12rem;
+  width: auto;
+}

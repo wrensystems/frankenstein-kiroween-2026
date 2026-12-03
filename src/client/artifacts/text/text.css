@@ -1,0 +1,27 @@
+.note-sheet {
+  display: grid;
+  gap: var(--space-3);
+  max-width: var(--encounter-width);
+  padding: var(--space-5);
+  background: var(--bg-raised);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow-card);
+  animation: plate-arrive var(--dur-base) var(--ease-settle) both;
+}
+.note-sheet__title {
+  font-size: var(--text-lg);
+}
+.note-sheet__body {
+  display: grid;
+  gap: var(--space-3);
+}
+.note-sheet__body > * {
+  margin: 0;
+}
+.note-sheet__body ul {
+  padding-left: 1.2em;
+}
+.note-sheet__plain {
+  white-space: pre-wrap;
+}

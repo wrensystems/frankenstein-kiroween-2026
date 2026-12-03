@@ -1,34 +1,29 @@
-import { useState } from 'react';
-import { Provenance } from '../../components/Provenance';
+import { Plate } from '../../components/Plate';
+import { SaveForm } from '../../components/SaveForm';
 import type { ArtifactRenderer } from '../types';
 
-/** Minimal credited image renderer. Owner after Genesis foundation: experience specialist. */
-const ImageArtifact: ArtifactRenderer<'image'> = ({ artifact }) => {
-  const { image, maker, objectDate, link, embed } = artifact.payload;
-  const [broken, setBroken] = useState(embed === 'link_out');
-  const ratio = image.width && image.height ? `${image.width} / ${image.height}` : undefined;
+/**
+ * One credited image on the table. The picture takes the width; credit, source,
+ * time and status sit under it. "Change the search" lives with the spread this
+ * image arrived in (see encounter/Spread.tsx), because it applies to the call,
+ * not to one picture.
+ */
+const ImageArtifact: ArtifactRenderer<'image'> = ({ artifact, stored }) => {
+  const { image, embed, maker, objectDate, link } = artifact.payload;
   return (
-    <figure className="artifact artifact-image">
-      {broken ? (
-        // shortcut: the image host can refuse embedded requests (bot check); a top-level visit usually passes.
-        <p className="artifact-image-missing" role="status">
-          {artifact.provenance.source.name} does not allow this image to be shown here.{' '}
-          <a href={image.url} target="_blank" rel="noreferrer">Open the image</a>.
-        </p>
-      ) : (
-        <a href={link ?? image.url} target="_blank" rel="noreferrer">
-          <img src={image.url} alt={image.alt} style={{ aspectRatio: ratio }} loading="lazy" onError={() => setBroken(true)} />
-        </a>
-      )}
-      <figcaption>
-        <h3>{artifact.title}</h3>
-        <p>
-          {maker}
-          {objectDate ? `, ${objectDate}` : ''}
-        </p>
-        <Provenance provenance={artifact.provenance} />
-      </figcaption>
-    </figure>
+    <Plate
+      title={artifact.title}
+      image={image}
+      embed={embed}
+      maker={maker}
+      date={objectDate}
+      credit={artifact.provenance.rights.credit}
+      source={artifact.provenance.source}
+      link={link}
+      provenance={artifact.provenance}
+    >
+      <SaveForm artifactIds={[stored.artifact.id]} defaultTitle={artifact.title} label="Save as exhibit" />
+    </Plate>
   );
 };
 
