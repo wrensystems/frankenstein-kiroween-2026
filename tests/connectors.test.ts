@@ -5,7 +5,8 @@ import type { Artifact, HostContext, Outcome, StoredArtifact } from '../src/shar
 import { configureConnectors, todoist, underself } from '../src/server/connectors';
 import type { FixtureScript } from '../src/server/connectors/fixture-transport';
 import { compareSchema } from '../src/server/connectors/schema-compat';
-import { execute } from '../src/server/executor';
+import { execute, requiresApproval, resolveTarget } from '../src/server/executor';
+import { payloadFingerprint } from '../src/server/fingerprint';
 import { fixtureProvider } from '../src/server/inference/fixture';
 import { discoverOrgans } from '../src/server/registry';
 import { openStore } from '../src/server/store';
@@ -26,12 +27,34 @@ function host(turnId = 'turn_1'): HostContext {
 }
 // effects.turn_id references turns, so a call made on behalf of a turn needs that turn to exist.
 const started = new WeakMap<object, Set<string>>();
-const run = (capability: string, args: unknown, turnId = 'turn_1') => {
+
+/** The person previews and approves one exact write, as POST /api/approvals and /approve do. */
+function approve(capability: string, args: unknown) {
+  const organ = registry.get(capability)!;
+  const parsed = organ.args.parse(args);
+  const target = resolveTarget(organ, parsed);
+  if (!target.ok) throw new Error(target.message);
+  const preview = store.createApproval({
+    habitatId: 'hab_test',
+    actorId: 'ses_test',
+    capability,
+    effect: organ.effect,
+    target: target.target,
+    payload: parsed,
+    payloadFingerprint: payloadFingerprint(capability, target.target, parsed),
+    ttlMs: 600_000,
+  });
+  store.approve('hab_test', 'ses_test', preview.id);
+}
+
+/** Runs a capability through the executor. A write gets its own approval unless `approved` is false. */
+const run = (capability: string, args: unknown, turnId = 'turn_1', approved = true) => {
   const seen = started.get(store) ?? started.set(store, new Set()).get(store)!;
   if (!seen.has(turnId)) {
     store.startTurn({ id: turnId, habitatId: 'hab_test', sessionId: null, text: 'test', provider: fixtureProvider.info });
     seen.add(turnId);
   }
+  if (approved && requiresApproval(registry.get(capability)!.effect)) approve(capability, args);
   return execute({ registry, store, now: () => NOW }, { capability, args }, host(turnId));
 };
 
@@ -320,7 +343,7 @@ describe('effects ledger', () => {
     const task = rows.find((r) => r.capability === 'task.create')!;
     expect(task).toMatchObject({ destination: 'todoist:project/FIXTUREproj00001', remoteId: 'FIXTUREtask00001', turnId: 'turn_9' });
     expect(task.effectKey).toContain('turn_9');
-    expect(task.payloadFingerprint).toMatch(/^[0-9a-f]{64}$/);
+    expect(task.payloadFingerprint).toBe(payloadFingerprint('task.create', 'todoist:project/FIXTUREproj00001', { content: 'Fixture: only metadata is kept', description: 'private words' }));
     const dump = JSON.stringify(rows);
     for (const secret of ['only metadata', 'private words', 'heron', 'tide table']) expect(dump).not.toContain(secret);
     // Nothing personal goes to the public organ cache either.
@@ -334,7 +357,8 @@ describe('effects ledger', () => {
     // An earlier process claimed and dispatched, then crashed. Nothing settled it.
     const { effectIdentity } = await import('../src/server/connectors/effects');
     const want = { content: 'Fixture: crashed mid write', description: '' };
-    const id = effectIdentity({ capability: 'task.create', destination: 'todoist:project/FIXTUREproj00001', payload: want }, { turnId: 'turn_old' });
+    const target = 'todoist:project/FIXTUREproj00001';
+    const id = effectIdentity({ capability: 'task.create', destination: target }, { turnId: 'turn_old', approval: { target, payloadFingerprint: payloadFingerprint('task.create', target, { content: want.content }) } });
     store.startTurn({ id: 'turn_old', habitatId: 'hab_test', sessionId: null, text: 'old', provider: fixtureProvider.info });
     const ledger = store.effects('hab_test');
     ledger.claim({ effectKey: id.effectKey, capability: 'task.create', destination: 'todoist:project/FIXTUREproj00001', payloadFingerprint: id.fingerprint, turnId: 'turn_old' });
@@ -351,6 +375,47 @@ describe('effects ledger', () => {
     expect(t.get('dream.record')!).toBeGreaterThanOrEqual(60_000);
     expect(t.get('dream.analyze')!).toBeGreaterThanOrEqual(170_000);
     expect(t.get('dream.list')!).toBeGreaterThanOrEqual(40_000);
+  });
+});
+
+describe('writes need a matching approval', () => {
+  it('stops task.create and dream.record without an approval, with nothing sent or claimed', async () => {
+    const log: string[] = [];
+    await configure({ todoist: { log }, underself: { log } });
+    expect(failure(await run('task.create', { content: 'Fixture: unapproved' }, 'turn_1', false))).toMatchObject({ state: 'permission_missing', message: expect.stringMatching(/approval/) });
+    expect(failure(await run('dream.record', { text: HEARD }, 'turn_1', false))).toMatchObject({ state: 'permission_missing' });
+    expect(failure(await run('dream.analyze', { dreamId: D1 }, 'turn_1', false))).toMatchObject({ state: 'permission_missing' });
+    expect(log).toEqual([]);
+    expect(store.effects('hab_test').list()).toHaveLength(0);
+  });
+
+  it('an approval for one payload does not cover another, and is used up by one call', async () => {
+    const log: string[] = [];
+    await configure({ todoist: { log } });
+    approve('task.create', { content: 'Fixture: approved words' });
+    expect(failure(await run('task.create', { content: 'Fixture: different words' }, 'turn_1', false))).toMatchObject({ state: 'permission_missing' });
+    expect(ok(await run('task.create', { content: 'Fixture: approved words' }, 'turn_1', false)).content).toMatchObject({ status: 'verified' });
+    expect(failure(await run('task.create', { content: 'Fixture: approved words' }, 'turn_2', false)).state).toBe('permission_missing');
+    expect(log.filter((t) => t === 'add-tasks')).toHaveLength(1);
+  });
+
+  it('binds the approval to the destination: the approval target is the dedicated project or the dream', async () => {
+    const organs = new Map((await registry.describe()).map((d) => [d.name, d]));
+    expect(organs.get('task.create')!.allowedTargets).toContain('todoist:project/');
+    const record = registry.get('dream.record')!;
+    const analyze = registry.get('dream.analyze')!;
+    expect(resolveTarget(record, { text: HEARD })).toEqual({ ok: true, target: 'underself:journal' });
+    expect(resolveTarget(analyze, { dreamId: D1, length: 'short' })).toEqual({ ok: true, target: `underself:dream/${D1}` });
+    expect(resolveTarget(registry.get('task.create')!, { content: 'x' })).toEqual({ ok: true, target: 'todoist:project/FIXTUREproj00001' });
+  });
+
+  it('the adapter itself refuses a call that carries no matching approval', async () => {
+    const organ = registry.get('task.create')!;
+    const ctx = { host: host(), effects: store.effects('hab_test'), signal: new AbortController().signal, now: () => NOW, fetch, publicCache: store.publicCache('task.create') };
+    await expect(organ.run({ content: 'Fixture: direct' }, ctx)).rejects.toMatchObject({ failure: { state: 'permission_missing' } });
+    const other = { ...ctx, host: { ...host(), approval: { id: 'apr_x', target: 'todoist:project/OTHER', payloadFingerprint: 'sha256:abc12345' } } };
+    await expect(organ.run({ content: 'Fixture: direct' }, other)).rejects.toMatchObject({ failure: { state: 'permission_missing' } });
+    expect(store.effects('hab_test').list()).toHaveLength(0);
   });
 });
 

@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { OrganFailure, type EffectRecord, type EffectState, type OrganContext, type OrganResult } from '../../shared/contracts';
 
 /**
@@ -6,9 +5,10 @@ import { OrganFailure, type EffectRecord, type EffectState, type OrganContext, t
  * (ctx.effects: unique per habitat and effect key, claim then update).
  *
  * - Effect key: one logical action. Capability + the host's turn or job ID + the
- *   payload fingerprint, so two different writes in one turn stay distinct and the
- *   same approved write retried in that turn is the same action. The fingerprint is
- *   also its own column.
+ *   approved payload fingerprint (capability, destination and payload, as the executor
+ *   computed it for the approval it consumed), so two different writes in one turn stay
+ *   distinct and the same approved write retried in that turn is the same action. The
+ *   fingerprint is also its own column.
  * - Claim, then mark dispatched, in one synchronous stretch. SQLite is synchronous
  *   and the table has UNIQUE (habitat, key), so a second claim cannot also win.
  * - A claim that finds the key already there never writes again. confirmed replays
@@ -28,8 +28,6 @@ export interface EffectSpec {
   capability: string;
   /** Exact destination, e.g. todoist:project/<id>. */
   destination: string;
-  /** The approved payload. Hashed, never stored. */
-  payload: unknown;
 }
 
 export interface EffectIdentity {
@@ -37,25 +35,25 @@ export interface EffectIdentity {
   fingerprint: string;
 }
 
-function canonical(v: unknown): string {
-  if (Array.isArray(v)) return `[${v.map(canonical).join(',')}]`;
-  if (v && typeof v === 'object') {
-    const o = v as Record<string, unknown>;
-    return `{${Object.keys(o)
-      .filter((k) => o[k] !== undefined)
-      .sort()
-      .map((k) => `${JSON.stringify(k)}:${canonical(o[k])}`)
-      .join(',')}}`;
+type ApprovedHost = { turnId?: string; jobId?: string; approval?: { target: string; payloadFingerprint: string } };
+
+/**
+ * The approval the executor consumed binds capability, destination and payload
+ * (src/server/fingerprint.ts). The effect uses that same fingerprint, so an effect
+ * can only ever describe an action a person approved. A call without a matching
+ * approval is refused here as well, whoever calls the adapter.
+ */
+export function effectIdentity(spec: EffectSpec, host: ApprovedHost): EffectIdentity {
+  const approval = host.approval;
+  if (!approval) {
+    throw new OrganFailure({ state: 'permission_missing', message: `${spec.capability} was called without an approval.`, nextStep: 'Preview and approve the exact action first.' });
   }
-  return JSON.stringify(v);
-}
-
-const sha = (s: string) => createHash('sha256').update(s).digest('hex');
-
-export function effectIdentity(spec: EffectSpec, host: { turnId?: string; jobId?: string }): EffectIdentity {
-  const fingerprint = sha(canonical({ capability: spec.capability, destination: spec.destination, payload: spec.payload }));
+  if (approval.target !== spec.destination) {
+    throw new OrganFailure({ state: 'permission_missing', message: `${spec.capability} was approved for ${approval.target}, not ${spec.destination}.` });
+  }
+  const fingerprint = approval.payloadFingerprint;
   const action = host.turnId ?? host.jobId;
-  return { fingerprint, effectKey: `${spec.capability}:${action ? `${action}:` : ''}${fingerprint.slice(0, 24)}` };
+  return { fingerprint, effectKey: `${spec.capability}:${action ? `${action}:` : ''}${fingerprint.replace(/^sha256:/, '').slice(0, 24)}` };
 }
 
 /** Moves one claimed effect along the allowed transitions. */
@@ -84,10 +82,13 @@ export class EffectHandle {
     this.ctx.effects.update(this.effectKey, { status: 'needs_review', remoteId, detail: { reason: reason.slice(0, 300) } });
   }
 
-  /** The service refused before doing anything. The same action may be tried again. */
+  /**
+   * The service refused before doing anything. The same action may be tried again, with a new
+   * approval: the ledger needs proof that the attempt did not apply (a definite rejection).
+   */
   released(reason: string): void {
     this.ctx.effects.update(this.effectKey, { status: 'unknown', detail: { reason: reason.slice(0, 300) } });
-    this.ctx.effects.update(this.effectKey, { status: 'claimed', detail: { released: reason.slice(0, 300) } });
+    this.ctx.effects.retryAfterProof(this.effectKey, { kind: 'upstream_rejected', observedAt: this.ctx.now().toISOString(), detail: { reason: reason.slice(0, 200) } });
   }
 }
 
@@ -130,7 +131,7 @@ export function runEffect<C>(ctx: OrganContext, spec: EffectSpec, flow: EffectFl
       jobId: ctx.host.jobId,
     });
     if (!claim.claimed) {
-      if (claim.conflict) throw new OrganFailure({ state: 'invalid_arguments', message: 'This action key was already used for a different payload.' });
+      if (claim.conflict) throw new OrganFailure({ state: 'invalid_arguments', message: `This action key was already used for a different ${claim.conflict.mismatched.join(', ')}.` });
       const s = claim.effect.status;
       if (s === 'confirmed') return flow.replay(claim.effect.remoteId);
       // claimed: an earlier attempt was released or never left, so nothing was sent. Take it over below.

@@ -1,7 +1,7 @@
 import type { Organ } from '../../../shared/contracts';
 import { todoist } from '../../connectors';
 import { DISCOVERY_MS } from '../../connectors/mcp';
-import { CreateArgs, CreateContent, GetArgs, GetContent, TODOIST_ENDPOINT } from '../../connectors/todoist';
+import { CreateArgs, CreateContent, GetArgs, GetContent, TASK_TARGET_PREFIX, TODOIST_ENDPOINT, taskTarget } from '../../connectors/todoist';
 
 /**
  * Todoist capabilities. Organ timeouts must exceed everything one call can spend:
@@ -20,7 +20,10 @@ const organs: Organ<any, any>[] = [
     effect: 'write',
     args: CreateArgs,
     result: CreateContent,
-    allowedTargets: [TODOIST_ENDPOINT],
+    allowedTargets: [TODOIST_ENDPOINT, TASK_TARGET_PREFIX],
+    // The project is server configuration, never an argument. With none chosen the connection is
+    // unlinked and the executor stops before an approval is asked for.
+    target: () => taskTarget(todoist().project() ?? ''),
     requiredGrants: ['data:read_write'],
     dataClasses: ['habitat_text'],
     timeoutMs: WRITE_MS,

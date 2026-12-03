@@ -1,7 +1,7 @@
 import type { Organ } from '../../../shared/contracts';
 import { underself } from '../../connectors';
 import { DISCOVERY_MS } from '../../connectors/mcp';
-import { AnalyzeArgs, AnalyzeContent, GetArgs, GetContent, ListArgs, ListContent, PatternsArgs, PatternsContent, RecordArgs, RecordContent, SearchArgs, SearchContent, UNDERSELF_ENDPOINT } from '../../connectors/underself';
+import { ANALYZE_TARGET_PREFIX, AnalyzeArgs, AnalyzeContent, GetArgs, RECORD_TARGET, analyzeTarget, GetContent, ListArgs, ListContent, PatternsArgs, PatternsContent, RecordArgs, RecordContent, SearchArgs, SearchContent, UNDERSELF_ENDPOINT } from '../../connectors/underself';
 
 /**
  * UnderSelf capabilities. Organ timeouts must exceed everything one call can spend:
@@ -82,7 +82,8 @@ const organs: Organ<any, any>[] = [
     effect: 'write',
     args: RecordArgs,
     result: RecordContent,
-    allowedTargets: [UNDERSELF_ENDPOINT],
+    allowedTargets: [UNDERSELF_ENDPOINT, RECORD_TARGET],
+    target: () => RECORD_TARGET,
     requiredGrants: ['dreams:write'],
     dataClasses: ['habitat_text'],
     timeoutMs: WRITE_MS,
@@ -97,7 +98,8 @@ const organs: Organ<any, any>[] = [
     effect: 'write',
     args: AnalyzeArgs,
     result: AnalyzeContent,
-    allowedTargets: [UNDERSELF_ENDPOINT],
+    allowedTargets: [UNDERSELF_ENDPOINT, ANALYZE_TARGET_PREFIX],
+    target: (a: { dreamId: string }) => analyzeTarget(a.dreamId),
     requiredGrants: ['dreams:write'],
     dataClasses: ['habitat_text'],
     timeoutMs: ANALYZE_MS,

@@ -20,6 +20,10 @@ import { connectorProvenance, type ConnectorEnv } from './provenance';
  */
 
 export const UNDERSELF_ENDPOINT = 'https://api.underself.io/mcp';
+/** Exact destinations an approval binds to (the organ's `target`). */
+export const RECORD_TARGET = 'underself:journal';
+export const ANALYZE_TARGET_PREFIX = 'underself:dream/';
+export const analyzeTarget = (dreamId: string) => `${ANALYZE_TARGET_PREFIX}${dreamId}`;
 const RECONNECT = 'Reconnect UnderSelf and approve access again.';
 const READ_MS = 15_000;
 const WRITE_MS = 30_000;
@@ -205,7 +209,7 @@ export class UnderSelfAdapter {
 
   /** Save a dream with analyze:false, then read it back by ID and compare. */
   record(a: z.infer<typeof RecordArgs>, ctx: OrganContext): Promise<OrganResult<RecordContent>> {
-    return runEffect<RecordContent>(ctx, { capability: 'dream.record', destination: 'underself:journal', payload: a }, {
+    return runEffect<RecordContent>(ctx, { capability: 'dream.record', destination: RECORD_TARGET }, {
       prepare: () => this.prepare('dream.record', ctx),
       blocked: (status) => this.recordResult(a, undefined, 'needs_review', 'skipped', blockedMessage(status, 'UnderSelf journal')),
       replay: async (id) => {
@@ -281,7 +285,7 @@ export class UnderSelfAdapter {
 
   /** Request a reading of a saved dream, then read it back. Uses its own quota. */
   analyze(a: z.infer<typeof AnalyzeArgs>, ctx: OrganContext): Promise<OrganResult<AnalyzeContent>> {
-    return runEffect<AnalyzeContent>(ctx, { capability: 'dream.analyze', destination: `underself:dream/${a.dreamId}`, payload: a }, {
+    return runEffect<AnalyzeContent>(ctx, { capability: 'dream.analyze', destination: analyzeTarget(a.dreamId) }, {
       prepare: () => this.prepare('dream.analyze', ctx),
       blocked: (status) => this.analyzeResult(a, 'needs_review', 'skipped', blockedMessage(status, 'dream in UnderSelf')),
       replay: async () => {

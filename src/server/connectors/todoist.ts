@@ -16,6 +16,9 @@ import { connectorProvenance, type ConnectorEnv } from './provenance';
  */
 
 export const TODOIST_ENDPOINT = 'https://ai.todoist.net/mcp';
+/** Exact destination an approval binds to: the one dedicated project. */
+export const TASK_TARGET_PREFIX = 'todoist:project/';
+export const taskTarget = (projectId: string) => `${TASK_TARGET_PREFIX}${projectId}`;
 const RECONNECT = 'Reconnect Todoist and approve access again.';
 const READ_MS = 15_000;
 const WRITE_MS = 30_000;
@@ -87,13 +90,18 @@ export class TodoistAdapter {
     return c;
   }
 
+  /** The dedicated project tasks may be created in, if one is chosen. */
+  project(): string | undefined {
+    return this.projectId();
+  }
+
   /** Create one task in the dedicated project once, then verify it by ID. */
   async create(a: z.infer<typeof CreateArgs>, ctx: OrganContext): Promise<OrganResult<CreateContent>> {
     const project = this.projectId();
     if (!project) throw new OrganFailure({ state: 'unlinked', message: 'No dedicated Todoist project is chosen.', nextStep: 'Choose the dedicated Todoist project in Settings.' });
     const want = { content: a.content, description: a.description ?? '' };
 
-    return runEffect<CreateContent>(ctx, { capability: 'task.create', destination: `todoist:project/${project}`, payload: want }, {
+    return runEffect<CreateContent>(ctx, { capability: 'task.create', destination: taskTarget(project) }, {
       prepare: async () => {
         // The write and the read that verifies it must both be available before anything is claimed.
         await this.connector.require('task.create', ctx.signal);
