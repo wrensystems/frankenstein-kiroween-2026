@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { constants } from 'node:fs';
-import { lstat, mkdir, open, readdir, readFile, realpath, rename } from 'node:fs/promises';
+import { constants, existsSync } from 'node:fs';
+import { lstat, mkdir, open, readdir, realpath, rename, rm } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { OrganFailure } from '../../../shared/contracts';
 
 /**
@@ -25,7 +26,7 @@ const MAX_DEPTH = 6;
 const MAX_LIST = 200;
 
 const NAME = /^[\p{L}\p{N}_()-]+(?:[ .][\p{L}\p{N}_()-]+)*$/u;
-const DEVICE = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\..*)?$/i;
+const DEVICE = /^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])(\..*)?$/i; // Microsoft also reserves the superscript digits
 const HABITAT = /^[A-Za-z0-9_-]{1,100}$/;
 
 /** Why `p` is not an allowed note path, or undefined when it is. */
@@ -44,18 +45,52 @@ export function pathProblem(p: string): string | undefined {
 
 export const noteFailure = (message: string, state: 'invalid_arguments' | 'not_found' = 'invalid_arguments') => new OrganFailure({ state, message });
 
+/** True when `child` is `parent` or lies beneath it. A name that merely starts with ".." (e.g. "..notes") is a normal name. */
 const within = (parent: string, child: string) => {
   const r = relative(parent, child);
-  return r === '' || (!r.startsWith('..') && !isAbsolute(r));
+  return r === '' || (r !== '..' && !r.startsWith(`..${sep}`) && !isAbsolute(r));
 };
 
-/** The notes root: FRANKENSTEIN_WORKSPACE_ROOT, else %LOCALAPPDATA%\frankenstein\workspace (or the XDG data dir). */
-export function workspaceRoot(): string {
+/** realpath of `p`, or of its nearest existing parent with the missing names put back. */
+async function realOrParent(p: string): Promise<string> {
+  const missingNames: string[] = [];
+  let cur = p;
+  for (;;) {
+    try {
+      return join(await realpath(cur), ...missingNames.reverse());
+    } catch (e) {
+      const parent = resolve(cur, '..');
+      if (!missing(e) || parent === cur) throw e;
+      missingNames.push(cur.slice(parent.length).replace(/^[\\/]+/, ''));
+      cur = parent;
+    }
+  }
+}
+
+/** The folder holding this code's package.json: the repository (or the built app) the server runs from. */
+function repoRoot(): string | undefined {
+  let dir = dirname(fileURLToPath(import.meta.url));
+  for (;;) {
+    if (existsSync(join(dir, 'package.json'))) return dir;
+    const parent = resolve(dir, '..');
+    if (parent === dir) return undefined;
+    dir = parent;
+  }
+}
+
+/**
+ * The notes root: FRANKENSTEIN_WORKSPACE_ROOT, else %LOCALAPPDATA%\frankenstein\workspace (or the XDG data dir).
+ * Returned with links resolved. Refused when it lies inside the repository (found from where this module lives,
+ * not from the folder the server was started in), after resolving links on both sides.
+ */
+export async function workspaceRoot(): Promise<string> {
   const env = process.env.FRANKENSTEIN_WORKSPACE_ROOT?.trim();
+  const next = 'Set FRANKENSTEIN_WORKSPACE_ROOT to a folder outside the repository, or unset it.';
+  if (env && !isAbsolute(env)) throw new OrganFailure({ state: 'unavailable', message: 'FRANKENSTEIN_WORKSPACE_ROOT must be an absolute path.', nextStep: next });
   const base = env || join(process.env.LOCALAPPDATA || process.env.XDG_DATA_HOME || join(homedir(), '.local', 'share'), 'frankenstein', 'workspace');
-  const root = resolve(base);
-  if (env && !isAbsolute(env)) throw new OrganFailure({ state: 'unavailable', message: 'FRANKENSTEIN_WORKSPACE_ROOT must be an absolute path.', nextStep: 'Set FRANKENSTEIN_WORKSPACE_ROOT to a folder outside the repository, or unset it.' });
-  if (within(process.cwd(), root)) throw new OrganFailure({ state: 'unavailable', message: 'The notes folder must be outside the repository.', nextStep: 'Set FRANKENSTEIN_WORKSPACE_ROOT to a folder outside the repository, or unset it.' });
+  const root = await realOrParent(resolve(base));
+  const repo = repoRoot();
+  if (repo && within(await realOrParent(repo), root)) throw new OrganFailure({ state: 'unavailable', message: 'The notes folder must be outside the repository.', nextStep: next });
   return root;
 }
 
@@ -74,7 +109,7 @@ export interface Resolved {
 /** Habitat folder, created when `create` is set. Refuses a habitat id that is not a plain name. */
 async function habitatBase(habitatId: string, create: boolean): Promise<string> {
   if (!HABITAT.test(habitatId)) throw noteFailure('This habitat has no safe folder name.');
-  const dir = join(workspaceRoot(), habitatId);
+  const dir = join(await workspaceRoot(), habitatId);
   if (create) await mkdir(dir, { recursive: true });
   try {
     const base = await realpath(dir);
@@ -118,18 +153,40 @@ export async function resolveNote(habitatId: string, notePath: string, opts: { c
   return { file: cur, base };
 }
 
-export async function readNote(habitatId: string, notePath: string): Promise<{ body: string; bytes: number; mtime: Date }> {
+/** The file exactly as stored. Compare and verify on these bytes, never on decoded text. */
+export async function readNoteBytes(habitatId: string, notePath: string): Promise<{ raw: Buffer; mtime: Date }> {
   const r = await resolveNote(habitatId, notePath);
   if (r.size === undefined || !r.mtime) throw noteFailure(`There is no note at ${notePath}.`, 'not_found');
   if (r.size > MAX_READ_BYTES) throw noteFailure(`That note is larger than ${MAX_READ_BYTES} bytes; refused.`);
   // O_NOFOLLOW where the platform has it; elsewhere the checks above stand.
   const fh = await open(r.file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
   try {
-    const body = await fh.readFile('utf8');
-    return { body, bytes: Buffer.byteLength(body), mtime: r.mtime };
+    return { raw: await fh.readFile(), mtime: r.mtime };
   } finally {
     await fh.close();
   }
+}
+
+/**
+ * Text of a note that is plain UTF-8, byte for byte: no NUL (so no UTF-16) and no byte that is not valid UTF-8
+ * (so no Windows-1252). A byte-order mark is kept as a character. Anything else is refused, not repaired, because
+ * decoding it would replace bytes and a rewrite would then destroy the original.
+ */
+export function decodeNote(raw: Buffer, notePath: string): string {
+  if (raw.includes(0)) throw noteFailure(`${notePath} contains NUL bytes (for example UTF-16 text), so it is not a plain UTF-8 note and was left alone.`);
+  let text: string;
+  try {
+    text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(raw);
+  } catch {
+    throw noteFailure(`${notePath} is not valid UTF-8 (for example Windows-1252 text), so it was left alone.`);
+  }
+  if (!Buffer.from(text, 'utf8').equals(raw)) throw noteFailure(`${notePath} does not survive a UTF-8 round trip, so it was left alone.`);
+  return text;
+}
+
+export async function readNote(habitatId: string, notePath: string): Promise<{ body: string; bytes: number; mtime: Date }> {
+  const { raw, mtime } = await readNoteBytes(habitatId, notePath);
+  return { body: decodeNote(raw, notePath), bytes: raw.length, mtime };
 }
 
 /** Writes `text` as the whole file. `create` refuses an existing file; otherwise the file is replaced in one rename. */
@@ -144,8 +201,13 @@ export async function writeNote(habitatId: string, notePath: string, text: strin
     return;
   }
   const tmp = join(dir, `.${randomUUID()}.tmp`);
-  await writeExclusive(tmp, text);
-  await rename(tmp, r.file);
+  try {
+    await writeExclusive(tmp, text);
+    await rename(tmp, r.file);
+  } catch (e) {
+    await rm(tmp, { force: true }).catch(() => undefined); // a held file (sync client, antivirus) must not leave a stray temp
+    throw e;
+  }
 }
 
 async function writeExclusive(file: string, text: string) {

@@ -18,7 +18,7 @@ const MEAL = {
   unit: 'ml',
   eatenAt: '2026-12-03T08:15:00-07:00',
   identifiedBy: 'barcode',
-  confirmed: true,
+  confirmation: 'I ate this',
 };
 
 const host = (turnId: string): HostContext => ({ habitatId: 'hab_test', actor: { kind: 'person', id: 'ses_test' }, turnId, deadline: new Date(NOW.getTime() + 60_000).toISOString(), budget: {} });
@@ -85,7 +85,7 @@ describe('meal.log', () => {
     const meal = r.artifacts[0]!;
     expect(meal.kind).toBe('text');
     expect(body(meal)).toContain('Oat No Sugars, Danone, 250 ml');
-    expect(body(meal)).toContain('confirmed the product, the amount, the unit and that they ate it');
+    expect(body(meal)).toContain('the person approved this record: the product, the amount, the unit and "I ate this"'.replace('the person', 'The person'));
     expect(meal.provenance).toMatchObject({ sensitivity: 'sensitive', dataOrigin: 'owner', execution: 'local' });
     const [fx] = store.effects('hab_test').list();
     expect(fx).toMatchObject({ capability: 'meal.log', status: 'confirmed', destination: 'habitat:meals/2026-12-03' });
@@ -108,6 +108,31 @@ describe('meal.log', () => {
     expect(store.effects('hab_test').list()).toHaveLength(1);
   });
 
+  it('the meal is its product, amount, unit and moment: other words around it, or the same instant at another offset, are not a second meal', async () => {
+    const first = good(await log({ ...MEAL, felt: 'fine' }));
+    expect(first.artifacts).toHaveLength(2);
+    const variants = [
+      { felt: 'a different note about how it felt' },
+      { identifiedBy: 'search' },
+      { identifiedBy: 'packaging_photo' },
+      { product: { ...MEAL.product, brand: 'Another brand' } },
+      { product: { ...MEAL.product, name: '  oat  NO sugars ' } },
+      { eatenAt: '2026-12-03T15:15:00.000Z' }, // 08:15 at -07:00, the same instant
+    ];
+    for (const [i, v] of variants.entries()) {
+      const r = good(await log({ ...MEAL, ...v }, { turn: `turn_v${i}` }));
+      expect(r.content, JSON.stringify(v)).toMatchObject({ status: 'already_logged', mealId: (first.content as any).mealId });
+      expect(r.artifacts).toEqual([]);
+    }
+    // the new felt text was not saved, and the answer says so
+    const again = good(await log({ ...MEAL, felt: 'yet another' }, { turn: 'turn_x' }));
+    expect((again.content as any).userReport).toBeUndefined();
+    expect((again.content as any).note).toContain('not saved');
+    expect(store.effects('hab_test').list()).toHaveLength(1);
+    // a different barcode is a different product
+    expect(good(await log({ ...MEAL, product: { ...MEAL.product, barcode: '7394376616228' } })).content).toMatchObject({ status: 'logged' });
+  });
+
   it('a different time or amount is a different meal and is logged', async () => {
     good(await log(MEAL));
     const second = good(await log({ ...MEAL, eatenAt: '2026-12-03T15:30:00-07:00' }));
@@ -127,15 +152,34 @@ describe('meal.log', () => {
     expect(ledger.list()).toHaveLength(1);
   });
 
+  it('an earlier attempt of this meal that ended needs_review blocks it, even with other words around it', async () => {
+    const other = { ...MEAL, eatenAt: '2026-12-04T08:00:00-07:00' };
+    // learn the id this meal gets, in a scratch store, then seed an unsettled attempt of it (different words) in the real one
+    const real = store;
+    store = openStore(':memory:');
+    store.upsertHabitat({ id: 'hab_test', name: 'Test (fictional)', dataOrigin: 'fictional', city: 'Chicago', zone: 'America/Chicago', description: 'test' });
+    turns.clear();
+    const mealId = (good(await log(other)).content as any).mealId as string;
+    store = real;
+    turns.clear();
+    const fp = payloadFingerprint('meal.log', 'habitat:meals/2026-12-04', registry.get('meal.log')!.args.parse({ ...other, felt: 'first words' }));
+    store.startTurn({ id: 'turn_r', habitatId: 'hab_test', sessionId: null, text: 'test', provider: fixtureProvider.info });
+    const ledger = store.effects('hab_test');
+    ledger.claim({ effectKey: 'meal.log:turn_r:review01', capability: 'meal.log', destination: 'habitat:meals/2026-12-04', payloadFingerprint: fp, turnId: 'turn_r' });
+    ledger.update('meal.log:turn_r:review01', { status: 'needs_review', remoteId: mealId });
+    expect(bad(await log({ ...other, felt: 'other words' })).state).toBe('uncertain_effect');
+    expect(ledger.list()).toHaveLength(1);
+  });
+
   it('needs the confirmation, a real amount and a known unit', async () => {
-    for (const patch of [{ confirmed: false }, { confirmed: undefined }, { amount: 0 }, { amount: -3 }, { unit: 'cups' }, { eatenAt: 'yesterday' }, { identifiedBy: 'guess' }]) {
+    for (const patch of [{ confirmation: 'yes' }, { confirmation: undefined }, { amount: 0 }, { amount: -3 }, { unit: 'cups' }, { eatenAt: 'yesterday' }, { identifiedBy: 'guess' }]) {
       expect(bad(await log({ ...MEAL, ...patch }, { approved: false })).state).toBe('invalid_arguments');
     }
     expect(store.effects('hab_test').list()).toEqual([]);
   });
 
   it('a packaging photo identifies the product only: the record says it does not show eating, and still needs the confirmation', async () => {
-    expect(bad(await log({ ...MEAL, identifiedBy: 'packaging_photo', confirmed: false }, { approved: false })).state).toBe('invalid_arguments');
+    expect(bad(await log({ ...MEAL, identifiedBy: 'packaging_photo', confirmation: undefined }, { approved: false })).state).toBe('invalid_arguments');
     const r = good(await log({ ...MEAL, identifiedBy: 'packaging_photo' }));
     expect(body(r.artifacts[0]!)).toContain('The photo shows the package, not that it was eaten');
     expect(r.artifacts[0]!.provenance.note).toContain('packaging photo identified the product only');

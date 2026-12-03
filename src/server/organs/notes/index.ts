@@ -1,14 +1,16 @@
 import { z } from 'zod';
 import { OrganFailure, type Artifact, type Organ, type OrganContext, type OrganResult, type Provenance } from '../../../shared/contracts';
 import { blockedMessage, runEffect, type EffectHandle } from '../../connectors/effects';
-import { listNotes, noteFailure, pathProblem, readNote, resolveNote, workspaceRoot, writeNote } from './workspace';
+import { MAX_READ_BYTES, decodeNote, listNotes, noteFailure, pathProblem, readNote, readNoteBytes, resolveNote, workspaceRoot, writeNote } from './workspace';
 
 /**
  * notes.read and notes.write: a scoped Markdown workspace on this machine. One folder per habitat
  * under one root outside the repository (see workspace.ts for the path rules). Reading needs no
  * approval. Writing is a write: it runs only with an approval of this exact path, mode and text,
- * goes through the effects ledger, then reads the file back and compares it with what was meant
- * to be there. A mismatch is needs_review, never a quiet success.
+ * goes through the effects ledger, then reads the file back and compares its bytes with what was meant
+ * to be there. A mismatch is needs_review, never a quiet success. A note that is not plain UTF-8 is never
+ * appended to or replaced (see decodeNote), and every approval is a new intent: the same append approved
+ * in a later turn appends again, while a repeat inside one turn answers from the file and writes nothing.
  */
 
 const NotePath = z
@@ -37,11 +39,12 @@ const WriteArgs = z.object({
 });
 type WriteArgs = z.infer<typeof WriteArgs>;
 const WriteContent = z.object({
-  status: z.enum(['written', 'already_written']),
+  /** needs_review: this write was done earlier, but the note no longer holds that text. Nothing was written again. */
+  status: z.enum(['written', 'already_written', 'needs_review']),
   path: z.string(),
   mode: z.enum(['create', 'append', 'replace']),
   bytes: z.number().int().nonnegative(),
-  /** True when the file was read back after writing and matched. */
+  /** True when the file's bytes were read back just now and matched what was approved. */
   verified: z.boolean(),
 });
 type WriteContent = z.infer<typeof WriteContent>;
@@ -64,9 +67,9 @@ function provenance(ctx: OrganContext, note: string, asOf?: Date): Provenance {
 
 const noteArtifact = (path: string, body: string, p: Provenance): Artifact => ({ id: `note-${path}`, kind: 'text', title: path, payload: { format: 'markdown', body }, provenance: p });
 
-const connection = () => {
+const connection = async () => {
   try {
-    workspaceRoot();
+    await workspaceRoot();
     return { state: 'ready' as const };
   } catch (e) {
     return { state: 'unavailable' as const, nextStep: e instanceof OrganFailure ? e.failure.nextStep ?? e.failure.message : 'Set FRANKENSTEIN_WORKSPACE_ROOT.' };
@@ -127,16 +130,33 @@ const write: Organ<WriteArgs, WriteContent> = {
         const r = await resolveNote(habitat, a.path, { create: true });
         if (a.mode === 'create' && r.size !== undefined) throw noteFailure(`There is already a note at ${a.path}. Use append or replace, with approval.`);
         if (a.mode === 'append' && r.size === undefined) throw noteFailure(`There is no note at ${a.path} to append to. Use create.`);
+        if (r.size !== undefined) {
+          // append and replace change a note that exists: refuse one that is not plain UTF-8, or too big to check, before anything is claimed.
+          const existing = await readNote(habitat, a.path);
+          if (a.mode === 'append' && existing.bytes + Buffer.byteLength(a.content) > MAX_READ_BYTES) throw noteFailure(`That would make ${a.path} larger than ${MAX_READ_BYTES} bytes; refused.`);
+        }
       },
+      // The same approved write again: answer from the file, never from the ledger alone.
       replay: async () => {
-        const now = await readNote(habitat, a.path);
-        return { content: done('already_written', now.bytes), artifacts: [], provenance: provenance(ctx, 'This write was already done; nothing was written again.', now.mtime) };
+        const want = Buffer.from(a.content, 'utf8');
+        const now = await readNoteBytes(habitat, a.path).catch(() => undefined);
+        const same = !!now && (a.mode === 'append' ? now.raw.length >= want.length && now.raw.subarray(now.raw.length - want.length).equals(want) : now.raw.equals(want));
+        if (!now || !same) {
+          return {
+            content: { ...done('needs_review', now?.raw.length ?? 0), verified: false },
+            artifacts: [],
+            provenance: provenance(ctx, `This write was approved and done earlier, but ${a.path} no longer ends with, or holds, that text. Nothing was written again. Open the note and look.`, now?.mtime),
+          };
+        }
+        return { content: done('already_written', now.raw.length), artifacts: [], provenance: provenance(ctx, 'This write was already done and the note still holds that text; nothing was written again.', now.mtime) };
       },
       blocked: (status) => held(status),
       proceed: async (fx: EffectHandle): Promise<OrganResult<WriteContent>> => {
         let expected = a.content;
         try {
-          if (a.mode === 'append') expected = (await readNote(habitat, a.path)).body + a.content;
+          // Read what is there now, as strict UTF-8: a note that is not plain UTF-8 is refused here, before any byte moves.
+          const existing = a.mode === 'create' ? undefined : await readNote(habitat, a.path).catch((e) => (e instanceof OrganFailure && e.failure.state === 'not_found' ? undefined : Promise.reject(e)));
+          if (a.mode === 'append') expected = (existing?.body ?? '') + a.content;
           await writeNote(habitat, a.path, expected, a.mode === 'create');
         } catch (e) {
           // A refusal before any byte moved is safe to retry with a new approval; anything else may have written.
@@ -147,20 +167,15 @@ const write: Organ<WriteArgs, WriteContent> = {
           fx.unknown(`write stopped: ${(e as Error).message}`);
           throw new OrganFailure({ state: 'uncertain_effect', message: `Writing ${a.path} stopped (${(e as Error).message}); the note may or may not have changed.`, nextStep: 'Read the note to see what is there before writing again.' });
         }
-        // Independent read: resolve the path again and read the file as it is now.
-        let back: Awaited<ReturnType<typeof readNote>> | undefined;
-        try {
-          back = await readNote(habitat, a.path);
-        } catch {
-          back = undefined;
-        }
-        if (!back || back.body !== expected) {
+        // Independent read: resolve the path again and compare the file's bytes with what should be there.
+        const back = await readNoteBytes(habitat, a.path).catch(() => undefined);
+        if (!back || !back.raw.equals(Buffer.from(expected, 'utf8'))) {
           fx.needsReview(back ? 'the note read back differs from what was written' : 'the note could not be read back', a.path);
           throw new OrganFailure({ state: 'uncertain_effect', message: `Wrote ${a.path}, but ${back ? 'what is there now differs from what was approved' : 'it could not be read back to check'}.`, nextStep: 'Open the note and compare it before writing again.' });
         }
-        fx.confirmed(a.path, { bytes: back.bytes, readBack: 'matched' });
-        const prov = provenance(ctx, `Written to ${a.path} in the notes workspace on this machine, then read back and matched.`, back.mtime);
-        return { content: done('written', back.bytes), artifacts: [noteArtifact(a.path, back.body, prov)], provenance: prov };
+        fx.confirmed(a.path, { bytes: back.raw.length, readBack: 'matched' });
+        const prov = provenance(ctx, `Written to ${a.path} in the notes workspace on this machine, then read back and matched byte for byte.`, back.mtime);
+        return { content: done('written', back.raw.length), artifacts: [noteArtifact(a.path, decodeNote(back.raw, a.path), prov)], provenance: prov };
       },
     });
   },

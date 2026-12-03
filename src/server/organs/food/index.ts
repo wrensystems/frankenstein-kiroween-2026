@@ -13,7 +13,7 @@ import { OrganFailure, type Artifact, type Organ, type OrganContext, type Proven
 const ORIGIN = 'https://world.openfoodfacts.org';
 const USER_AGENT = 'Frankenstein/0.1 (https://github.com/wrensystems/frankenstein-kiroween-2026)';
 const LIVE_TIMEOUT_MS = 8000;
-const FIELDS = 'code,product_name,brands,quantity,serving_size,serving_quantity,nutriments';
+const FIELDS = 'code,product_name,brands,quantity,serving_size,serving_quantity,nutrition_data_per,nutriments';
 const ODBL = 'https://opendatacommons.org/licenses/odbl/1-0/';
 const CREDIT = 'Open Food Facts contributors (ODbL-1.0; individual contents DbCL-1.0)';
 
@@ -42,6 +42,8 @@ const Nutrient = z.object({
   key: z.string(),
   label: z.string(),
   unit: z.string(),
+  /** "<", ">" or "~" when the product gives the value as less than, more than or about. Applies to both values. */
+  modifier: z.enum(['<', '>', '~']).optional(),
   per100: z.number().optional(),
   perServing: z.number().optional(),
 });
@@ -53,7 +55,7 @@ const Product = z.object({
   quantity: z.string().optional(),
   servingSize: z.string().optional(),
   /** What "per 100" means for this product. */
-  basis: z.enum(['100 g', '100 ml']),
+  basis: z.enum(['100 g', '100 ml', '100 g or 100 ml']),
   nutrients: z.array(Nutrient),
   url: z.url(),
 });
@@ -78,6 +80,7 @@ const Upstream = z.object({
   brands: z.string().optional(),
   quantity: z.string().optional(),
   serving_size: z.string().optional(),
+  nutrition_data_per: z.string().optional(),
   nutriments: z.record(z.string(), z.unknown()).optional(),
 });
 const BarcodeBody = z.object({ status: z.number().optional(), product: Upstream.optional() });
@@ -95,17 +98,23 @@ function toProduct(p: z.infer<typeof Upstream>): Product | undefined {
     const per100 = num(n[`${d.key}_100g`]);
     const perServing = num(n[`${d.key}_serving`]);
     if (per100 === undefined && perServing === undefined) return [];
-    const unit = typeof n[`${d.key}_unit`] === 'string' && n[`${d.key}_unit`] ? (n[`${d.key}_unit`] as string) : d.unit;
-    return [{ key: d.key, label: d.label, unit, per100, perServing }];
+    // The unit is fixed per nutrient, not read from `<key>_unit`: Open Food Facts documents the _100g and
+    // _serving values as grams (kJ for energy, kcal for energy-kcal); `_unit` is only what a contributor typed.
+    const m = n[`${d.key}_modifier`];
+    const modifier = m === '<' || m === '>' || m === '~' ? m : undefined;
+    return [{ key: d.key, label: d.label, unit: d.unit, modifier, per100, perServing }];
   });
+  // `nutrition_data_per: "100ml"` is explicit. "100g" is also sent for drinks (an oat drink in the recordings), so a
+  // litre quantity or a millilitre serving decides next; with none of those the product's own "100g" stands.
   const liquid = /\b\d+([.,]\d+)?\s*(ml|cl|dl|l)\b/i.test(`${p.quantity ?? ''} ${p.serving_size ?? ''}`);
+  const basis = p.nutrition_data_per === '100ml' ? '100 ml' : liquid ? '100 ml' : p.nutrition_data_per === '100g' ? '100 g' : '100 g or 100 ml';
   return Product.parse({
     code,
     name,
     brand: text(p.brands),
     quantity: text(p.quantity),
     servingSize: text(p.serving_size),
-    basis: liquid ? '100 ml' : '100 g',
+    basis,
     nutrients,
     url: `${ORIGIN}/product/${code}`,
   });
@@ -174,11 +183,15 @@ function provenance(p: { url?: string; upstreamId?: string; at: string; asOf: st
   };
 }
 
-const fmt = (v: number | undefined, unit: string) => (v === undefined ? 'not given' : `${Math.round(v * 100) / 100} ${unit}`);
+const WORDS = { '<': 'less than ', '>': 'more than ', '~': 'about ' } as const;
+// Three significant digits, so 0.004 g of sodium does not read as 0.
+const fmt = (v: number | undefined, n: { unit: string; modifier?: '<' | '>' | '~' }) => (v === undefined ? 'not given' : `${n.modifier ? WORDS[n.modifier] : ''}${Number(v.toPrecision(3))} ${n.unit}`);
 
 function describe(p: Product): string {
   const head = [p.brand, p.quantity].filter(Boolean).join(', ');
-  const lines = p.nutrients.map((n) => `- ${n.label}: ${fmt(n.per100, n.unit)} per ${p.basis}; ${p.servingSize ? `${fmt(n.perServing, n.unit)} per serving (${p.servingSize})` : 'serving size not given'}`);
+  const serving = (n: Product['nutrients'][number]) =>
+    n.perServing === undefined ? (p.servingSize ? 'per serving not given' : 'serving size not given') : `${fmt(n.perServing, n)} per serving${p.servingSize ? ` (${p.servingSize})` : ''}`;
+  const lines = p.nutrients.map((n) => `- ${n.label}: ${fmt(n.per100, n)} per ${p.basis}; ${serving(n)}`);
   return [`${p.name}${head ? ` (${head})` : ''}`, `Barcode ${p.code}`, ...(lines.length ? lines : ['The product page lists no nutrient values.'])].join('\n\n');
 }
 

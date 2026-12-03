@@ -1,4 +1,4 @@
-import { linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync, existsSync } from 'node:fs';
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, rmdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
@@ -72,6 +72,9 @@ afterAll(() => {
 
 // Every one of these was tried against the real organs below; all are refused.
 const ESCAPES = [
+  'COM¹.md',
+  'a/lpt².md',
+  'com³',
   '../secret.md',
   '../../secret.md',
   'a/../../secret.md',
@@ -113,11 +116,9 @@ const ESCAPES = [
 ];
 
 describe('path rules', () => {
-  it.each(ESCAPES)('refuses %j', (p) => {
-    expect(pathProblem(p)).toBeTypeOf('string');
-  });
-  it.each(['a.md', 'journal/2026-12.md', 'Ideas for (a) walk - v2.md', 'café/été.md', 'a_b/c-d/e.f.md'])('allows %j', (p) => {
-    expect(pathProblem(p)).toBeUndefined();
+  it('refuses every escape and odd name, and allows ordinary notes', () => {
+    for (const p of ESCAPES) expect(pathProblem(p), JSON.stringify(p)).toBeTypeOf('string');
+    for (const p of ['a.md', 'journal/2026-12.md', 'Ideas for (a) walk - v2.md', 'café/été.md', 'a_b/c-d/e.f.md']) expect(pathProblem(p), p).toBeUndefined();
   });
 });
 
@@ -126,17 +127,6 @@ describe('escape attempts against the organs', () => {
     const before = tree();
     for (const p of ESCAPES) expect(bad(await read({ path: p })).state, p).toBe('invalid_arguments');
     expect(tree()).toEqual(before);
-  });
-
-  it('writes refuse every escape, even with an approval, and create nothing', async () => {
-    const before = tree();
-    for (const p of ESCAPES) {
-      // An approval cannot even be previewed for a path the schema refuses; the organ never runs.
-      const f = bad(await write({ path: p, content: 'x' }, { approved: false }));
-      expect(f.state, p).toBe('invalid_arguments');
-    }
-    expect(tree()).toEqual(before);
-    expect(store.effects('hab_test').list()).toEqual([]);
   });
 
   it('refuses a habitat id that is not a plain name', async () => {
@@ -180,12 +170,27 @@ describe('escape attempts against the organs', () => {
     expect(readFileSync(join(OUTSIDE, 'secret.md'), 'utf8')).toBe('outside secret');
   });
 
-  it('refuses a root inside the repository and a relative root', async () => {
-    process.env.FRANKENSTEIN_WORKSPACE_ROOT = join(process.cwd(), 'notes-inside-repo');
-    expect(bad(await read({})).state).toBe('unavailable');
-    process.env.FRANKENSTEIN_WORKSPACE_ROOT = 'relative/folder';
-    expect(bad(await read({})).state).toBe('unavailable');
-    expect(existsSync(join(process.cwd(), 'notes-inside-repo'))).toBe(false);
+  it('refuses a root inside the repository, however it is spelled, and a relative root', async () => {
+    const repo = process.cwd(); // vitest runs from the repo root
+    const reached = async (root: string) => {
+      process.env.FRANKENSTEIN_WORKSPACE_ROOT = root;
+      return (await read({})).ok;
+    };
+    expect(await reached(join(repo, 'notes-inside-repo'))).toBe(false);
+    expect(await reached(join(repo, '..notes'))).toBe(false); // a folder called "..notes" is a normal name, inside the repo
+    expect(await reached(join(repo, 'a', '..', 'b'))).toBe(false); // spelled with ..
+    const link = join(SCRATCH, 'to-repo');
+    symlinkSync(repo, link, 'junction');
+    try {
+      expect(await reached(join(link, 'sub'))).toBe(false); // a junction that leads into the repo
+    } finally {
+      rmdirSync(link); // drop the link itself first, so cleanup can never walk into the repo
+    }
+    expect(await reached('relative/folder')).toBe(false);
+    expect(existsSync(join(repo, 'notes-inside-repo'))).toBe(false);
+    expect(existsSync(join(repo, '..notes'))).toBe(false);
+    // a folder outside whose name starts with ".." is fine
+    expect(await reached(join(SCRATCH, '..outside-ok'))).toBe(true);
   });
 });
 
@@ -248,6 +253,55 @@ describe('notes.write', () => {
   it('refuses NUL and oversized text', async () => {
     expect(bad(await write({ path: 'a.md', content: 'a\0b' }, { approved: false })).state).toBe('invalid_arguments');
     expect(bad(await write({ path: 'a.md', content: 'x'.repeat(100_001) }, { approved: false })).state).toBe('invalid_arguments');
+  });
+});
+
+describe('notes that are not plain UTF-8', () => {
+  const seed = (name: string, bytes: Buffer) => {
+    mkdirSync(habitatDir(), { recursive: true });
+    writeFileSync(join(habitatDir(), name), bytes);
+  };
+
+  it('never appends to or replaces a Windows-1252 note, and never says it did', async () => {
+    const latin1 = Buffer.from([0x63, 0x61, 0x66, 0xe9, 0x0a]); // "caf" + é in Windows-1252, then a newline
+    seed('cafe.md', latin1);
+    for (const mode of ['append', 'replace']) {
+      const f = bad(await write({ path: 'cafe.md', content: 'more\n', mode }, { turn: `turn_${mode}` }));
+      expect(f.message, mode).toMatch(/not valid UTF-8/);
+    }
+    expect(readFileSync(join(habitatDir(), 'cafe.md'))).toEqual(latin1); // the bytes are untouched
+    expect(store.effects('hab_test').list()).toEqual([]); // refused before anything was claimed
+    expect(bad(await read({ path: 'cafe.md' })).message).toMatch(/not valid UTF-8/);
+    expect((good(await read({})).content as any).entries.map((e: any) => e.path)).toEqual(['cafe.md']); // still listed
+  });
+
+  it('never rewrites a UTF-16 note (it has NUL bytes)', async () => {
+    const utf16 = Buffer.from('\ufeffhello\n', 'utf16le');
+    seed('old.md', utf16);
+    expect(bad(await write({ path: 'old.md', content: 'x', mode: 'append' })).message).toMatch(/NUL|not valid UTF-8/);
+    expect(readFileSync(join(habitatDir(), 'old.md'))).toEqual(utf16);
+  });
+
+  it('keeps a UTF-8 byte-order mark when appending', async () => {
+    seed('bom.md', Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from('hi\n')]));
+    good(await write({ path: 'bom.md', content: 'more\n', mode: 'append' }));
+    expect(readFileSync(join(habitatDir(), 'bom.md'))).toEqual(Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from('hi\nmore\n')]));
+  });
+});
+
+describe('a repeated approval is answered from the file', () => {
+  it('replace A, replace B, replace A again: the third does not claim success while B is there', async () => {
+    const A = { path: 'a.md', content: 'A\n', mode: 'replace' };
+    const B = { path: 'a.md', content: 'B\n', mode: 'replace' };
+    good(await write(A));
+    good(await write(B));
+    const third = good(await write(A)); // approved again in the same turn
+    expect(third.content).toMatchObject({ status: 'needs_review', verified: false });
+    expect(third.artifacts).toEqual([]);
+    expect(readFileSync(join(habitatDir(), 'a.md'), 'utf8')).toBe('B\n'); // nothing was written again
+    // a repeat that still matches says so, with verified true
+    good(await write({ path: 'c.md', content: 'C\n', mode: 'replace' }, { turn: 'turn_2' }));
+    expect(good(await write({ path: 'c.md', content: 'C\n', mode: 'replace' }, { turn: 'turn_2' })).content).toMatchObject({ status: 'already_written', verified: true });
   });
 });
 

@@ -1,6 +1,6 @@
 {
-  "request": "https://world.openfoodfacts.org/cgi/search.pl?search_terms=oat+drink&search_simple=1&action=process&json=1&page_size=2&fields=code,product_name,brands,quantity,serving_size,serving_quantity,nutriments",
-  "retrievedAt": "2026-12-03T20:58:27.034Z",
+  "request": "https://world.openfoodfacts.org/cgi/search.pl?search_terms=oat+drink&search_simple=1&action=process&json=1&page_size=2&fields=code,product_name,brands,quantity,serving_size,serving_quantity,nutrition_data_per,nutriments",
+  "retrievedAt": "2026-12-03T21:25:45.834Z",
   "status": 200,
   "rights": {
     "source": "Open Food Facts",
@@ -28,6 +28,7 @@
           "energy-kcal_serving": 44,
           "energy-kcal_unit": "kcal",
           "energy-kj_100g": 183.5,
+          "energy-kj_modifier": "~",
           "energy-kj_serving": 184,
           "energy-kj_unit": "kJ",
           "fat_100g": 1.5,
@@ -53,6 +54,7 @@
           "sugars_unit": "g"
         },
         "nutrition_data": "on",
+        "nutrition_data_per": "100g",
         "nutrition_data_prepared_per": "100g",
         "product_name": "Oat No Sugars",
         "product_quantity": 1000,
@@ -146,6 +148,7 @@
           "zinc_100g": "0.000426526"
         },
         "nutrition_data": "on",
+        "nutrition_data_per": "100g",
         "nutrition_data_prepared_per": "100g",
         "product_name": "The original oat-ly barista edition oat drink",
         "product_quantity": 1000,

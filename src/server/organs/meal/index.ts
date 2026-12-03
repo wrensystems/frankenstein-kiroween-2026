@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { Artifact, IsoTime, OrganFailure, type Organ, type OrganContext, type OrganResult, type Provenance } from '../../../shared/contracts';
 import { EffectHandle, blockedMessage, effectIdentity, runEffect } from '../../connectors/effects';
@@ -30,7 +31,8 @@ const Args = z.object({
   unit: z.enum(['g', 'ml', 'serving']),
   eatenAt: IsoTime.describe('When it was eaten, with offset, as the person said'),
   identifiedBy: z.enum(['typed', 'barcode', 'search', 'packaging_photo']).describe('How the product was identified. Never evidence of eating.'),
-  confirmed: z.literal(true).describe('The person confirmed the product, the amount, the unit and that they ate it'),
+  // The approval card lists every payload field as written, so the person reads "confirmation: I ate this" beside the amount and unit.
+  confirmation: z.literal('I ate this').describe('Exactly "I ate this", only after the person said they ate this product in this amount'),
   felt: z.string().trim().min(1).max(500).optional().describe("How they felt, in the person's own words"),
 });
 type Args = z.infer<typeof Args>;
@@ -46,9 +48,11 @@ const Content = z.object({
   /** True when what was handed to the store was checked to be unchanged by a save and reload. */
   verified: z.boolean(),
   userReport: z.object({ text: z.string(), source: z.literal('person'), note: z.string() }).optional(),
+  note: z.string().optional(),
 });
 type Content = z.infer<typeof Content>;
 
+const APPROVED = 'Logged after the person approved a card showing this product, the amount and "I ate this".';
 const FELT_NOTE = "In the person's own words. Not a measurement, and not a health or medical statement.";
 
 function provenance(ctx: OrganContext, note: string): Provenance {
@@ -80,9 +84,9 @@ function artifacts(a: Args, mealId: string, ctx: OrganContext): Artifact[] {
     `Meal: ${who}, ${label(a)}`,
     `Eaten: ${a.eatenAt}`,
     `Product ${how}.${a.product.barcode ? ` Barcode ${a.product.barcode}.` : ''}`,
-    'The person confirmed the product, the amount, the unit and that they ate it.',
+    'The person approved this record: the product, the amount, the unit and "I ate this".',
   ].join('\n');
-  const note = `Logged after the person confirmed it and approved the write.${photo ? ' A packaging photo identified the product only.' : ''}`;
+  const note = `${APPROVED}${photo ? ' A packaging photo identified the product only.' : ''}`;
   const out: Artifact[] = [
     { id: mealId, kind: 'text', title: `Meal: ${a.product.name}`, payload: { format: 'plain', body }, provenance: provenance(ctx, note) },
   ];
@@ -124,7 +128,15 @@ function content(a: Args, mealId: string, status: Content['status']): Content {
   };
 }
 
-const idFor = (fingerprint: string) => `meal_${fingerprint.replace(/^sha256:/, '').slice(0, 16)}`;
+/**
+ * One meal is one product (name, barcode), amount, unit and moment. Brand, how it was identified and the felt
+ * note are not part of it, so logging the same meal again with different words about it is still the same meal.
+ */
+const mealIdFor = (a: Args) =>
+  `meal_${createHash('sha256')
+    .update(canonicalJson({ name: a.product.name.toLowerCase().replace(/\s+/g, ' '), barcode: a.product.barcode ?? null, amount: a.amount, unit: a.unit, at: new Date(a.eatenAt).toISOString() }))
+    .digest('hex')
+    .slice(0, 16)}`;
 
 const meal: Organ<Args, Content> = {
   name: 'meal.log',
@@ -144,12 +156,21 @@ const meal: Organ<Args, Content> = {
 
   async run(a, ctx) {
     const spec = { capability: 'meal.log', destination: mealTarget(a) };
-    const { fingerprint } = effectIdentity(spec, ctx.host); // refuses without the approval the executor consumed
-    const mealId = idFor(fingerprint);
-    const already = (): OrganResult<Content> => ({ content: content(a, mealId, 'already_logged'), artifacts: [], provenance: provenance(ctx, 'This meal was already logged; nothing was written again.') });
+    effectIdentity(spec, ctx.host); // refuses without the approval the executor consumed
+    const mealId = mealIdFor(a);
+    const already = (): OrganResult<Content> => ({
+      content: { ...content(a, mealId, 'already_logged'), userReport: undefined, note: a.felt ? 'This meal was already logged, so the new note about how you felt was not saved.' : undefined },
+      artifacts: [],
+      provenance: provenance(ctx, 'This meal was already logged; nothing was written again.'),
+    });
 
-    // The same approved meal in an earlier turn is the same action. runEffect keys by turn, so look across turns first.
-    if (ctx.effects.list('confirmed').some((e) => e.capability === spec.capability && e.payloadFingerprint === fingerprint)) return already();
+    // The same meal in another turn, or with other words around it, is the same action. runEffect keys by turn and
+    // by the whole approved payload, so look across all earlier attempts for this meal first (they carry the meal id).
+    // shortcut: an attempt that crashed while dispatched has no meal id yet and is not matched here, only by its own payload.
+    const earlier = ctx.effects.list().filter((e) => e.capability === spec.capability && e.remoteId === mealId);
+    if (earlier.some((e) => e.status === 'confirmed')) return already();
+    const unsettled = earlier.find((e) => e.status !== 'claimed');
+    if (unsettled) throw new OrganFailure({ state: 'uncertain_effect', message: blockedMessage(unsettled.status, 'effects ledger'), nextStep: 'Do not log it again until the earlier attempt is settled.' });
 
     return runEffect<Content>(ctx, spec, {
       prepare: async () => {},
@@ -167,7 +188,7 @@ const meal: Organ<Args, Content> = {
         // shortcut: the store insert happens after this returns and an organ cannot read artifacts, so this is a
         // round-trip check, not an independent read. Upgrade when OrganContext offers a habitat artifact read.
         fx.confirmed(mealId, { checked: 'round_trip', artifacts: built.length });
-        return { content: content(a, mealId, 'logged'), artifacts: built, provenance: provenance(ctx, 'Logged after the person confirmed it and approved the write.') };
+        return { content: content(a, mealId, 'logged'), artifacts: built, provenance: provenance(ctx, APPROVED) };
       },
     });
   },

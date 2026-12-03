@@ -13,7 +13,7 @@ import { openStore } from '../src/server/store';
 const tamper = vi.hoisted(() => ({ on: false }));
 vi.mock('../src/server/organs/notes/workspace', async (importActual) => {
   const actual = await importActual<typeof import('../src/server/organs/notes/workspace')>();
-  return { ...actual, readNote: async (...a: Parameters<typeof actual.readNote>) => ({ ...(await actual.readNote(...a)), ...(tamper.on ? { body: 'changed behind our back' } : {}) }) };
+  return { ...actual, readNoteBytes: async (...a: Parameters<typeof actual.readNoteBytes>) => ({ ...(await actual.readNoteBytes(...a)), ...(tamper.on ? { raw: Buffer.from('changed behind our back') } : {}) }) };
 });
 
 const SCRATCH = mkdtempSync(join(tmpdir(), 'frank-notes-rb-'));

@@ -7,8 +7,8 @@ import { fileURLToPath } from 'node:url';
 
 const dir = dirname(fileURLToPath(import.meta.url));
 const UA = 'Frankenstein/0.1 (https://github.com/wrensystems/frankenstein-kiroween-2026)';
-const FIELDS = 'code,product_name,brands,quantity,serving_size,serving_quantity,nutriments';
-const KEEP = /^(energy-kcal|energy-kj|fat|saturated-fat|carbohydrates|sugars|fiber|proteins|salt|sodium)(_100g|_serving|_unit)$/;
+const FIELDS = 'code,product_name,brands,quantity,serving_size,serving_quantity,nutrition_data_per,nutriments';
+const KEEP = /^(energy-kcal|energy-kj|fat|saturated-fat|carbohydrates|sugars|fiber|proteins|salt|sodium)(_100g|_serving|_unit|_modifier)$/;
 const RIGHTS = {
   source: 'Open Food Facts',
   license: 'ODbL-1.0 (database); individual contents DbCL-1.0',
@@ -28,5 +28,6 @@ async function record(name, request) {
 }
 
 await record('product-3017624010701.json', `https://world.openfoodfacts.org/api/v2/product/3017624010701.json?fields=${FIELDS}`);
-await record('search-oat-drink.json', `https://world.openfoodfacts.org/cgi/search.pl?search_terms=oat+drink&search_simple=1&action=process&json=1&page_size=2&fields=${FIELDS}`);
+await record('product-3057640385148.json', `https://world.openfoodfacts.org/api/v2/product/3057640385148.json?fields=${FIELDS}`);
 await record('product-0000000000000.json', `https://world.openfoodfacts.org/api/v2/product/0000000000000.json?fields=${FIELDS}`);
+await record('search-oat-drink.json', `https://world.openfoodfacts.org/cgi/search.pl?search_terms=oat+drink&search_simple=1&action=process&json=1&page_size=2&fields=${FIELDS}`);

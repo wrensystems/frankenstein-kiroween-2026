@@ -1,6 +1,6 @@
 {
-  "request": "https://world.openfoodfacts.org/api/v2/product/0000000000000.json?fields=code,product_name,brands,quantity,serving_size,serving_quantity,nutriments",
-  "retrievedAt": "2026-12-03T20:58:27.180Z",
+  "request": "https://world.openfoodfacts.org/api/v2/product/0000000000000.json?fields=code,product_name,brands,quantity,serving_size,serving_quantity,nutrition_data_per,nutriments",
+  "retrievedAt": "2026-12-03T21:25:45.670Z",
   "status": 200,
   "rights": {
     "source": "Open Food Facts",

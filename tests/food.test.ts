@@ -10,6 +10,7 @@ const rec = (name: string) => JSON.parse(readFileSync(new URL(`./recorded/openfo
 const NUTELLA = rec('product-3017624010701.json');
 const OATS = rec('search-oat-drink.json');
 const NONE = rec('product-0000000000000.json');
+const VOLVIC = rec('product-3057640385148.json');
 
 const NOW = new Date('2026-12-03T12:00:00.000Z');
 const registry = discoverOrgans();
@@ -23,7 +24,7 @@ const recordedFetch = (async (input: string | URL | Request, init?: RequestInit)
   const url = new URL(String(input));
   seen.push({ url: url.href, ua: new Headers(init?.headers).get('user-agent') });
   if (url.host !== 'world.openfoodfacts.org') throw new TypeError(`no recording for ${url.host}`);
-  for (const r of [NUTELLA, OATS, NONE]) {
+  for (const r of [NUTELLA, OATS, VOLVIC, NONE]) {
     const rq = new URL(r.request);
     if (rq.pathname === url.pathname && rq.searchParams.get('search_terms') === url.searchParams.get('search_terms')) return json(r.response, r.status);
   }
@@ -76,6 +77,31 @@ describe('food.lookup', () => {
     expect(p.nutrients.find((n: any) => n.key === 'fiber')).toBeUndefined(); // the product reports no fibre
     expect(p.nutrients.every((n: any) => n.perServing === undefined)).toBe(true); // no per-serving values were reported
     expect((r.artifacts[0] as any).payload.body).toContain('serving size not given');
+  });
+
+  it('shows "less than" when the product gives a trace value, and reads the 100 ml basis from the product', async () => {
+    store = openStore(':memory:');
+    const r = good(await lookup({ barcode: '3057640385148' }));
+    const p = (r.content as any).products[0];
+    expect(p.basis).toBe('100 ml'); // nutrition_data_per: "100ml"
+    expect(p.nutrients.find((n: any) => n.key === 'salt')).toMatchObject({ modifier: '<', per100: 0.01, perServing: 0.025, unit: 'g' });
+    const body = (r.artifacts[0] as any).payload.body as string;
+    expect(body).toContain('Salt: less than 0.01 g per 100 ml; less than 0.025 g per serving (250 ml)');
+    expect(body).toContain('Sodium: less than 0.004 g'); // a small value is not rounded to 0
+  });
+
+  it('ignores the contributor-typed _unit: _100g and _serving are grams, whatever _unit says', async () => {
+    store = openStore(':memory:');
+    const odd = (async () => json({ status: 1, product: { code: '4000000000017', product_name: 'Odd', nutrition_data_per: '100g', nutriments: { sodium_100g: 0.004, sodium_unit: 'mg', 'energy-kcal_100g': 50, 'energy-kcal_unit': 'kJ' } } })) as unknown as typeof fetch;
+    const p = (good(await lookup({ barcode: '4000000000017' }, odd)).content as any).products[0];
+    expect(p.nutrients.find((n: any) => n.key === 'sodium')).toMatchObject({ per100: 0.004, unit: 'g' }); // synthetic body
+    expect(p.nutrients.find((n: any) => n.key === 'energy-kcal')).toMatchObject({ per100: 50, unit: 'kcal' });
+  });
+
+  it('does not guess a basis it was not given', async () => {
+    store = openStore(':memory:');
+    const bare = (async () => json({ status: 1, product: { code: '4000000000024', product_name: 'Bare', nutriments: { fat_100g: 1 } } })) as unknown as typeof fetch;
+    expect(((good(await lookup({ barcode: '4000000000024' }, bare)).content as any).products[0]).basis).toBe('100 g or 100 ml'); // synthetic body
   });
 
   it('searches by name: a different query gives different products, drinks per 100 ml with serving values', async () => {
