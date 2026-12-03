@@ -22,12 +22,15 @@ export const ASCENDANT_MAX_LATITUDE_DEG = 66.5;
 const RAD = Math.PI / 180;
 const norm360 = (x: number) => ((x % 360) + 360) % 360;
 
-/** Raw geocentric ecliptic longitude of date, degrees 0 to 360. */
-export function eclipticLongitude(body: PlacementBody, ms: number): number {
+/** Geocentric apparent position on the true ecliptic of date: longitude 0 to 360, latitude -90 to 90, degrees. */
+export function eclipticPosition(body: PlacementBody, ms: number): { lon: number; lat: number } {
   const t = new Astronomy.AstroTime(new Date(ms));
   const v = Astronomy.RotateVector(Astronomy.Rotation_EQJ_ECT(t), Astronomy.GeoVector(Astronomy.Body[body], t, true));
-  return Astronomy.SphereFromVector(v).lon;
+  return Astronomy.SphereFromVector(v);
 }
+
+/** Raw geocentric ecliptic longitude of date, degrees 0 to 360. */
+export const eclipticLongitude = (body: PlacementBody, ms: number): number => eclipticPosition(body, ms).lon;
 
 /** Sign for a longitude. Rounds to 0.01 degree first so 359.999 reads 0 Aries, never "30 Pisces". */
 export function signOf(longitudeDeg: number): { longitudeDeg: number; sign: (typeof SIGNS)[number]; degreeInSign: number } {
@@ -51,6 +54,8 @@ export interface Placement {
   status: 'exact' | 'sign_only' | 'cusp_day';
   sign: string | null;
   longitudeDeg: number | null;
+  /** Distance above (+) or below (-) the ecliptic, degrees. Null when the time is unknown; the ascendant lies on the ecliptic (0). */
+  latitudeDeg: number | null;
   degreeInSign: number | null;
   note?: string;
 }
@@ -89,8 +94,9 @@ export function placementsAt(date: string, time: string | undefined, zone: strin
   if (time) {
     const ms = resolveLocal(date, time, zone);
     const placements: Placement[] = PLACEMENT_BODIES.map((body) => {
-      const s = signOf(eclipticLongitude(body, ms));
-      return { body, status: 'exact', sign: s.sign, longitudeDeg: s.longitudeDeg, degreeInSign: s.degreeInSign };
+      const pos = eclipticPosition(body, ms);
+      const s = signOf(pos.lon);
+      return { body, status: 'exact', sign: s.sign, longitudeDeg: s.longitudeDeg, latitudeDeg: round(pos.lat), degreeInSign: s.degreeInSign };
     });
     const omitted: Omitted[] = [];
     if (!place) {
@@ -99,7 +105,7 @@ export function placementsAt(date: string, time: string | undefined, zone: strin
       omitted.push({ body: 'Ascendant', reason: `Latitude ${place.latitudeDeg}° is beyond ${ASCENDANT_MAX_LATITUDE_DEG}°, where the rising sign is not stable. The planets above do not depend on place.` });
     else {
       const s = signOf(ascendantLongitude(ms, place.latitudeDeg, place.longitudeDeg));
-      placements.push({ body: 'Ascendant', status: 'exact', sign: s.sign, longitudeDeg: s.longitudeDeg, degreeInSign: s.degreeInSign, note: 'Depends on exact time and place.' });
+      placements.push({ body: 'Ascendant', status: 'exact', sign: s.sign, longitudeDeg: s.longitudeDeg, latitudeDeg: 0, degreeInSign: s.degreeInSign, note: 'Depends on exact time and place.' });
     }
     const note = repeatedHourNote(date, time, zone, ms);
     return { at: isoLocal(ms, zone), asOfMs: ms, timeKnown: true, placements, omitted, ...(note ? { note } : {}) };
@@ -112,12 +118,13 @@ export function placementsAt(date: string, time: string | undefined, zone: strin
   const placements: Placement[] = PLACEMENT_BODIES.filter((b) => b !== 'Moon').map((body) => {
     const signs = samples.map((ms) => signOf(eclipticLongitude(body, ms)).sign);
     const distinct = [...new Set(signs)];
-    if (distinct.length === 1) return { body, status: 'sign_only', sign: distinct[0]!, longitudeDeg: null, degreeInSign: null };
+    if (distinct.length === 1) return { body, status: 'sign_only', sign: distinct[0]!, longitudeDeg: null, latitudeDeg: null, degreeInSign: null };
     return {
       body,
       status: 'cusp_day',
       sign: null,
       longitudeDeg: null,
+      latitudeDeg: null,
       degreeInSign: null,
       note: `Changes sign on this day (${distinct.join(' to ')}). The sign depends on the time.`,
     };
