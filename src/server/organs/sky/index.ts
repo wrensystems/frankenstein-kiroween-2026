@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import type { Organ } from '../../../shared/contracts';
-import { BODIES, LocalTime, WhereWhen, bodyState, compass, isoLocal, observer, placeLabel, resolveLocal, skyProvenance, sunCondition, zoneLabel, type SkyArtifact } from './lib';
+import { BODIES, LocalTime, WhereWhen, bodyState, compass, isoLocal, observer, placeLabel, repeatedHourNote, resolveLocal, skyProvenance, sunCondition, zoneLabel, type SkyArtifact } from './lib';
 
 /**
  * sky.position: where the Sun, Moon and planets are for a chosen place, date,
@@ -53,6 +53,7 @@ const sky: Organ<z.infer<typeof Args>, z.infer<typeof Content>> = {
     const bodies = BODIES.map((b) => bodyState(b, ms, obs));
     const at = isoLocal(ms, args.zone);
     const label = placeLabel(args.place);
+    const repeat = repeatedHourNote(args.date, args.time, args.zone, ms);
     const sun = bodies.find((b) => b.body === 'Sun')!;
     const condition = sunCondition(sun.altitudeDeg);
 
@@ -67,6 +68,7 @@ const sky: Organ<z.infer<typeof Args>, z.infer<typeof Content>> = {
       (up.length ? `Above the horizon besides the Sun: ${up.map((b) => b.body).join(', ')}. ` : 'No Moon or planet is above the horizon. ') +
       `Altitude is degrees above the horizon (0° horizon, 90° straight up). Azimuth is degrees clockwise from true north (90° east, 180° south, 270° west). ` +
       `Ecliptic longitude is geocentric, tropical, of date. Calculated only: weather and cloud are not considered. ` +
+      (repeat ? `${repeat} ` : '') +
       lines.join(' ');
 
     const artifact: SkyArtifact = {

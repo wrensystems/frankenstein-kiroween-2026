@@ -97,6 +97,23 @@ export function localToUtc(date: string, time: string, zone: string): { ms: numb
   return { ms, exact: p.d === d && p.h === h && p.mi === mi };
 }
 
+/** Sentence for the summary when a wall-clock time occurs twice (clocks go back); empty otherwise. */
+export function repeatedHourNote(date: string, time: string, zone: string, usedMs: number): string {
+  const [y, mo, d] = date.split('-').map(Number) as [number, number, number];
+  const [h, mi] = time.split(':').map(Number) as [number, number];
+  const guess = Date.UTC(y, mo - 1, d, h, mi);
+  const offsets = new Set([offsetMinutes(guess - DAY_MS, zone), offsetMinutes(guess, zone), offsetMinutes(guess + DAY_MS, zone)]);
+  const matches = [...offsets]
+    .map((o) => guess - o * 60_000)
+    .filter((ms) => {
+      const p = zoneParts(ms, zone);
+      return p.d === d && p.h === h && p.mi === mi;
+    });
+  if (new Set(matches).size < 2) return '';
+  const which = usedMs === Math.min(...matches) ? 'first' : 'second';
+  return `Note: ${time} happens twice on ${date} in ${zone} (clocks go back). The ${which} one, offset ${isoLocal(usedMs, zone).slice(19)} from UTC, was used.`;
+}
+
 const pad = (n: number, w = 2) => String(Math.abs(n)).padStart(w, '0');
 
 /** ISO-8601 with the zone's own offset, e.g. 2024-06-21T04:43:09+01:00. */
@@ -188,7 +205,9 @@ export function bodyState(name: BodyName, ms: number, obs: Astronomy.Observer): 
 }
 
 export function sunCondition(altitudeDeg: number): 'daylight' | 'civil twilight' | 'nautical twilight' | 'astronomical twilight' | 'night' {
-  if (altitudeDeg >= -0.833) return 'daylight';
+  // Altitudes already include refraction, so the Sun's centre is at about -0.27 degrees when its
+  // upper edge meets the horizon (sunrise and sunset). Use that so "daylight" matches sky.events.
+  if (altitudeDeg >= -0.27) return 'daylight';
   if (altitudeDeg >= -6) return 'civil twilight';
   if (altitudeDeg >= -12) return 'nautical twilight';
   if (altitudeDeg >= -18) return 'astronomical twilight';
@@ -330,23 +349,30 @@ export function dayEvents(names: BodyName[], obs: Astronomy.Observer, zone: stri
 
   for (const name of names) {
     const body = Astronomy.Body[name];
-    for (const [kind, dir] of [['rise', 1], ['set', -1]] as const) {
-      const found = eventsBetween((from, limit) => Astronomy.SearchRiseSet(body, obs, dir, from, limit), startMs, endMs);
+    const sides = ([['rise', 1], ['set', -1]] as const).map(([kind, dir]) => ({
+      kind,
+      found: eventsBetween((from, limit) => Astronomy.SearchRiseSet(body, obs, dir, from, limit), startMs, endMs),
+    }));
+    // No rise and no set at all means the body stays on one side of the horizon the whole day.
+    // The engine found no crossing, so the side is whichever the altitude samples sit on (no cutoff
+    // guess: refraction and the Sun's radius put the engine's crossing near -0.27 degrees).
+    const allDay = sides.every((s) => s.found.length === 0);
+    for (const { kind, found } of sides) {
       for (const ms of found) events.push({ body: name, kind, ...stamp(ms) });
-      if (found.length === 0) {
-        const r = rangeOf(name);
-        let note: string;
-        if (r.max < -1) {
-          note = `${name} stays below the horizon all day (highest ${r.max}°), so it does not ${kind}.`;
-          if (name === 'Sun') sunCondition = 'polar_night';
-        } else if (r.min > 1) {
-          note = `${name} stays above the horizon all day (lowest ${r.min}°), so it does not ${kind}.`;
-          if (name === 'Sun') sunCondition = 'midnight_sun';
-        } else {
-          note = `No ${name} ${kind} falls inside this local day (altitude runs ${r.min}° to ${r.max}°); it happens on the day before or after.`;
-        }
-        events.push({ body: name, kind, at: null, localTime: null, note });
+      if (found.length > 0) continue;
+      const r = rangeOf(name);
+      let note: string;
+      if (allDay && r.min + r.max < 0) {
+        note = `${name} stays below the horizon all day (highest ${r.max}°), so it does not ${kind}.`;
+        if (name === 'Sun') sunCondition = 'polar_night';
+      } else if (allDay) {
+        note = `${name} stays above the horizon all day (lowest ${r.min}°), so it does not ${kind}.`;
+        if (name === 'Sun') sunCondition = 'midnight_sun';
+      } else {
+        // The other crossing happens today, so this one falls on the day before or after.
+        note = `No ${name} ${kind} falls inside this local day (altitude runs ${r.min}° to ${r.max}°); it happens on the day before or after.`;
       }
+      events.push({ body: name, kind, at: null, localTime: null, note });
     }
     const transits = eventsBetween((from, limit) => {
       const h = Astronomy.SearchHourAngle(body, obs, 0, from);

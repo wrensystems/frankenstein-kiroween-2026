@@ -81,6 +81,47 @@ describe('sky organs', () => {
     expect(badZone.ok).toBe(false);
   });
 
+  it('calls a Sun that peaks just below the horizon polar night, not "the day before or after" (Tromso 2024-11-27)', async () => {
+    const c = (await call('sky.events', { place: tromso, zone: 'Europe/Oslo', date: '2024-11-27', bodies: ['Sun'] })).content as any;
+    expect(c.sunCondition).toBe('polar_night');
+    const rise = c.events.find((e: any) => e.kind === 'rise');
+    expect(rise.at).toBeNull();
+    expect(rise.note).toMatch(/below the horizon all day/);
+    expect(c.summary).toMatch(/Polar night/);
+    expect(JSON.stringify(c.events)).not.toContain('day before or after');
+  });
+
+  it('keeps "day before or after" when only one crossing is missing', async () => {
+    // The Moon rises about 50 minutes later each day, so on 2024-06-25 at Greenwich it sets but does not rise.
+    const c = (await call('sky.events', { place: greenwich, zone: 'Europe/London', date: '2024-06-25', bodies: ['Moon'] })).content as any;
+    const rise = c.events.find((e: any) => e.kind === 'rise');
+    const set = c.events.find((e: any) => e.kind === 'set');
+    expect(set.at).not.toBeNull();
+    expect(rise.at).toBeNull();
+    expect(rise.note).toMatch(/day before or after/);
+    expect(c.sunCondition).toBe('normal');
+  });
+
+  it('sky.position changes with the chosen place, date and time', async () => {
+    const at = async (place: typeof greenwich, date: string, time: string) =>
+      (await call('sky.position', { place, zone: 'UTC', date, time })).content as any;
+    const base = await at(greenwich, '2024-06-21', '12:00');
+    const later = await at(greenwich, '2024-06-21', '15:00');
+    const otherDay = await at(greenwich, '2024-12-21', '12:00');
+    const otherPlace = await at({ name: 'Sydney', latitudeDeg: -33.87, longitudeDeg: 151.21 }, '2024-06-21', '12:00');
+    const sunAlt = (c: any) => c.bodies.find((b: any) => b.body === 'Sun').altitudeDeg as number;
+    expect(new Set([sunAlt(base), sunAlt(later), sunAlt(otherDay), sunAlt(otherPlace)]).size).toBe(4);
+    expect(otherDay.summary).not.toEqual(base.summary);
+  });
+
+  it('says when a local time falls in the repeated hour at a DST fall-back, and only then', async () => {
+    const edmonton = { name: 'Edmonton', latitudeDeg: 53.55, longitudeDeg: -113.49 };
+    const repeated = (await call('sky.position', { place: edmonton, zone: 'America/Edmonton', date: '2024-11-03', time: '01:30' })).content as any;
+    expect(repeated.summary).toMatch(/happens twice/);
+    const normal = (await call('sky.position', { place: edmonton, zone: 'America/Edmonton', date: '2024-11-03', time: '03:30' })).content as any;
+    expect(normal.summary).not.toMatch(/happens twice/);
+  });
+
   it('chart geometry puts overhead at the centre, north up and east left', () => {
     const overhead = polarPoint(90, 123, 100);
     expect(overhead.x).toBeCloseTo(0);

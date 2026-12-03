@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import type { Organ } from '../../../shared/contracts';
-import { LocalTime, WhereWhen, bodyState, compass, isoLocal, moonState, observer, placeLabel, resolveLocal, skyProvenance, zoneLabel, type SkyArtifact } from '../sky/lib';
+import { LocalTime, WhereWhen, bodyState, compass, isoLocal, moonState, observer, placeLabel, repeatedHourNote, resolveLocal, skyProvenance, zoneLabel, type SkyArtifact } from '../sky/lib';
 
 /**
  * sky.moon: Moon phase and illuminated fraction at a chosen place, date, local
@@ -47,12 +47,14 @@ const moon: Organ<z.infer<typeof Args>, z.infer<typeof Content>> = {
     const pos = bodyState('Moon', ms, obs);
     const at = isoLocal(ms, args.zone);
     const label = placeLabel(args.place);
+    const repeat = repeatedHourNote(args.date, args.time, args.zone, ms);
 
     const summary =
       `Moon over ${label} on ${args.date} at ${args.time} local time (${args.zone}, ${zoneLabel(ms, args.zone)}): ${phase.name}, ` +
       `${phase.illuminationPct}% of the disc lit (${phase.waxing ? 'waxing' : 'waning'}; phase angle ${phase.angleDeg}° where 0° is new and 180° is full). ` +
       `It is ${pos.aboveHorizon ? 'above' : 'below'} the horizon at altitude ${pos.altitudeDeg}°, azimuth ${pos.azimuthDeg}° (${pos.compass}). ` +
-      `Next phases in local time: ${phase.next.map((n) => `${n.phase} ${n.localTime}`).join('; ')}.`;
+      `Next phases in local time: ${phase.next.map((n) => `${n.phase} ${n.localTime}`).join('; ')}.` +
+      (repeat ? ` ${repeat}` : '');
 
     const artifact: SkyArtifact = {
       id: 'sky-moon',
