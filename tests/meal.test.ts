@@ -49,7 +49,8 @@ const bad = (o: Outcome) => {
   if (o.ok) throw new Error('expected a failure');
   return o.failure;
 };
-const body = (a: { kind: string; payload: unknown }) => (a.payload as { body: string }).body;
+const body = (a: { kind: string; payload: unknown }) => (a.payload as { body: string }).body; // for the text artifact of how they felt
+const payload = (a: { payload: unknown }) => a.payload as any;
 
 beforeEach(() => {
   store = openStore(':memory:');
@@ -83,16 +84,22 @@ describe('meal.log', () => {
     expect(r.content).toMatchObject({ status: 'logged', product: 'Oat No Sugars', amount: 250, unit: 'ml', verified: true });
     expect(r.artifacts).toHaveLength(1);
     const meal = r.artifacts[0]!;
-    expect(meal.kind).toBe('text');
-    expect(body(meal)).toContain('Oat No Sugars, Danone, 250 ml');
-    expect(body(meal)).toContain('the person approved this record: the product, the amount, the unit and "I ate this"'.replace('the person', 'The person'));
+    expect(meal.kind).toBe('nutrition');
+    expect(payload(meal)).toMatchObject({
+      food: { name: 'Oat No Sugars', brand: 'Danone', barcode: '5411188124689' },
+      amount: { quantity: 250, unit: 'ml' },
+      nutrients: [], // no estimate is made
+      confirmedByPerson: true,
+      eatenAt: '2026-12-03T08:15:00-07:00',
+    });
+    expect(meal.provenance.note).toContain('"I ate this"');
     expect(meal.provenance).toMatchObject({ sensitivity: 'sensitive', dataOrigin: 'owner', execution: 'local' });
     const [fx] = store.effects('hab_test').list();
     expect(fx).toMatchObject({ capability: 'meal.log', status: 'confirmed', destination: 'habitat:meals/2026-12-03' });
     // the host stores what the organ returned; read it back from the real store and compare
     const stored = store.insertArtifact(meal, { habitatId: 'hab_test', turnId: 'turn_1' });
     const again = store.getArtifact('hab_test', stored.artifact.id)!;
-    expect(body(again.artifact)).toBe(body(meal));
+    expect(again.artifact.payload).toEqual(meal.payload);
     expect(again.artifact.provenance).toEqual(meal.provenance);
   });
 
@@ -181,15 +188,16 @@ describe('meal.log', () => {
   it('a packaging photo identifies the product only: the record says it does not show eating, and still needs the confirmation', async () => {
     expect(bad(await log({ ...MEAL, identifiedBy: 'packaging_photo', confirmation: undefined }, { approved: false })).state).toBe('invalid_arguments');
     const r = good(await log({ ...MEAL, identifiedBy: 'packaging_photo' }));
-    expect(body(r.artifacts[0]!)).toContain('The photo shows the package, not that it was eaten');
-    expect(r.artifacts[0]!.provenance.note).toContain('packaging photo identified the product only');
+    expect(r.artifacts[0]!.provenance.note).toContain('The photo shows the package, not that it was eaten');
+    expect(payload(r.artifacts[0]!).confirmedByPerson).toBe(true); // by the person's approval, not by the photo
   });
 
   it('keeps how they felt as a separate user report in their own words, with no clinical claim', async () => {
     const r = good(await log({ ...MEAL, felt: 'A bit heavy afterwards, but happy.' }));
     expect(r.artifacts).toHaveLength(2);
     const [meal, felt] = r.artifacts;
-    expect(body(meal!)).not.toContain('heavy');
+    expect(JSON.stringify(meal)).not.toContain('heavy'); // nowhere in the meal record
+    expect(payload(meal!).feeling).toBeUndefined();
     expect(body(felt!)).toBe('A bit heavy afterwards, but happy.');
     expect(felt!.provenance.note).toContain("person's own words");
     expect(felt!.provenance.note).toContain('not a health or medical statement');

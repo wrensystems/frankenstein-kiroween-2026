@@ -65,7 +65,18 @@ function provenance(ctx: OrganContext, note: string, asOf?: Date): Provenance {
   };
 }
 
-const noteArtifact = (path: string, body: string, p: Provenance): Artifact => ({ id: `note-${path}`, kind: 'text', title: path, payload: { format: 'markdown', body }, provenance: p });
+/**
+ * The `note` payload (src/shared/contracts.ts) has no field for the read-back state. Until it has, the state is the
+ * first word of provenance.note, which the renderer reads: "Read:" (read as it is), "Verified:" (written, then read
+ * back and matched byte for byte) or "Needs review:" (what is there is not what was approved).
+ */
+const noteArtifact = (path: string, body: string, p: Provenance): Artifact => ({
+  id: `note-${path}`,
+  kind: 'note',
+  title: path,
+  payload: { format: 'markdown', body, path, root: 'Notes workspace', sources: [] },
+  provenance: p,
+});
 
 const connection = async () => {
   try {
@@ -87,7 +98,7 @@ const read: Organ<z.infer<typeof ReadArgs>, z.infer<typeof ReadContent>> = {
   requiredGrants: [],
   dataClasses: [],
   timeoutMs: 10_000,
-  artifactKinds: ['text'],
+  artifactKinds: ['note'],
   connection,
 
   async run({ path }, ctx) {
@@ -96,7 +107,7 @@ const read: Organ<z.infer<typeof ReadArgs>, z.infer<typeof ReadContent>> = {
       return { content: { kind: 'list', entries }, artifacts: [], provenance: provenance(ctx, `${entries.length} Markdown note(s) in the notes workspace on this machine.`) };
     }
     const got = await readNote(ctx.host.habitatId, path);
-    const prov = provenance(ctx, `Read from ${path} in the notes workspace on this machine.`, got.mtime);
+    const prov = provenance(ctx, `Read: from ${path} in the notes workspace on this machine.`, got.mtime);
     return { content: { kind: 'file', path, body: got.body, bytes: got.bytes, entries: [] }, artifacts: [noteArtifact(path, got.body, prov)], provenance: prov };
   },
 };
@@ -113,7 +124,7 @@ const write: Organ<WriteArgs, WriteContent> = {
   requiredGrants: ['workspace:write'],
   dataClasses: [],
   timeoutMs: 10_000,
-  artifactKinds: ['text'],
+  artifactKinds: ['note'],
   connection,
 
   async run(a, ctx) {
@@ -142,11 +153,15 @@ const write: Organ<WriteArgs, WriteContent> = {
         const now = await readNoteBytes(habitat, a.path).catch(() => undefined);
         const same = !!now && (a.mode === 'append' ? now.raw.length >= want.length && now.raw.subarray(now.raw.length - want.length).equals(want) : now.raw.equals(want));
         if (!now || !same) {
-          return {
-            content: { ...done('needs_review', now?.raw.length ?? 0), verified: false },
-            artifacts: [],
-            provenance: provenance(ctx, `This write was approved and done earlier, but ${a.path} no longer ends with, or holds, that text. Nothing was written again. Open the note and look.`, now?.mtime),
-          };
+          const prov = provenance(ctx, `Needs review: this write was approved and done earlier, but ${a.path} no longer ends with, or holds, that text. Nothing was written again. Open the note and look.`, now?.mtime);
+          // Show what is there now, so the person can compare it with what was approved. Text that is not plain UTF-8 is not shown.
+          let shown: Artifact[] = [];
+          try {
+            if (now) shown = [noteArtifact(a.path, decodeNote(now.raw, a.path), prov)];
+          } catch {
+            shown = [];
+          }
+          return { content: { ...done('needs_review', now?.raw.length ?? 0), verified: false }, artifacts: shown, provenance: prov };
         }
         return { content: done('already_written', now.raw.length), artifacts: [], provenance: provenance(ctx, 'This write was already done and the note still holds that text; nothing was written again.', now.mtime) };
       },
@@ -174,7 +189,7 @@ const write: Organ<WriteArgs, WriteContent> = {
           throw new OrganFailure({ state: 'uncertain_effect', message: `Wrote ${a.path}, but ${back ? 'what is there now differs from what was approved' : 'it could not be read back to check'}.`, nextStep: 'Open the note and compare it before writing again.' });
         }
         fx.confirmed(a.path, { bytes: back.raw.length, readBack: 'matched' });
-        const prov = provenance(ctx, `Written to ${a.path} in the notes workspace on this machine, then read back and matched byte for byte.`, back.mtime);
+        const prov = provenance(ctx, `Verified: written to ${a.path} in the notes workspace on this machine, then read back and matched byte for byte.`, back.mtime);
         return { content: done('written', back.raw.length), artifacts: [noteArtifact(a.path, decodeNote(back.raw, a.path), prov)], provenance: prov };
       },
     });
