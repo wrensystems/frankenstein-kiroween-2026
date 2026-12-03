@@ -31,14 +31,14 @@ export interface WorkStore {
   enqueue(input: JobInput): { created: boolean; job: JobRecord };
   getJob(id: string): JobRecord | undefined;
   listJobs(status?: JobStatus[]): JobRecord[];
-  /** Extend a lease the owner still holds. False when the lease was lost (expired and taken, or finished). */
-  heartbeat(id: string, owner: string, leaseMs: number): boolean;
-  /** Store a checkpoint under a lease the owner still holds. */
-  checkpoint(id: string, owner: string, checkpoint: unknown): boolean;
-  /** succeeded or failed, by the lease owner. */
-  finish(id: string, owner: string, outcome: { status: 'succeeded'; result?: unknown } | { status: 'failed'; error: string }): boolean;
-  /** Give the job back to the queue (e.g. wait for a grant), by the lease owner. */
-  release(id: string, owner: string, runAfter: string, error?: string): boolean;
+  /** Extend a lease still held. False when the lease was lost (expired and re-leased, or finished). */
+  heartbeat(id: string, lease: JobLease, leaseMs: number): boolean;
+  /** Store a checkpoint under a lease still held. */
+  checkpoint(id: string, lease: JobLease, checkpoint: unknown): boolean;
+  /** succeeded or failed, under a lease still held. */
+  finish(id: string, lease: JobLease, outcome: { status: 'succeeded'; result?: unknown } | { status: 'failed'; error: string }): boolean;
+  /** Give the job back to the queue (e.g. wait for a grant), under a lease still held. */
+  release(id: string, lease: JobLease, runAfter: string, error?: string): boolean;
   /** Cancel a queued or leased job. A leased job's owner loses the lease and must stop. */
   cancel(id: string): boolean;
 
@@ -56,6 +56,22 @@ export interface WorkStore {
   setQuietHours(q: QuietHours | null): void;
 }
 
+/**
+ * Fencing token for one lease: the owner name and the attempt number that
+ * leasing assigned (JobRecord.attempts / leaseOf(job)). A worker that restarts
+ * under the same name gets a new attempt, so its stale self cannot move the job.
+ */
+export interface JobLease {
+  owner: string;
+  attempt: number;
+}
+
+/** The token for a job returned by leaseJobs. */
+export function leaseOf(job: JobRecord): JobLease {
+  if (job.status !== 'leased' || !job.leaseOwner) throw new Error(`Job ${job.id} is not leased`);
+  return { owner: job.leaseOwner, attempt: job.attempts };
+}
+
 export function workStore(db: Db, habitatId: string, iso: () => string): WorkStore {
   const getIntention = (id: string) => {
     const r = db.prepare(`SELECT * FROM intentions WHERE habitat_id = ? AND id = ?`).get(habitatId, id) as IntentionRow | undefined;
@@ -70,8 +86,8 @@ export function workStore(db: Db, habitatId: string, iso: () => string): WorkSto
     return r ? rowToInvitation(r) : undefined;
   };
   const statusIn = (s: string[] | undefined) => [s ? 1 : null, JSON.stringify(s ?? [])] as const;
-  /** Only the current owner of a live lease may move a leased job. */
-  const owned = `habitat_id = ? AND id = ? AND status = 'leased' AND lease_owner = ? AND lease_expires_at > ?`;
+  /** Only the holder of the current lease (owner and attempt) may move a leased job. */
+  const owned = `habitat_id = ? AND id = ? AND status = 'leased' AND lease_owner = ? AND attempts = ? AND lease_expires_at > ?`;
 
   return {
     addIntention(actorId, input) {
@@ -127,31 +143,31 @@ export function workStore(db: Db, habitatId: string, iso: () => string): WorkSto
           .all(habitatId, ...statusIn(status)) as JobRow[]
       ).map(rowToJob);
     },
-    heartbeat(id, owner, leaseMs) {
+    heartbeat(id, lease, leaseMs) {
       const now = iso();
       const until = new Date(Date.parse(now) + leaseMs).toISOString();
-      return db.prepare(`UPDATE jobs SET lease_expires_at = ?, updated_at = ? WHERE ${owned}`).run(until, now, habitatId, id, owner, now).changes === 1;
+      return db.prepare(`UPDATE jobs SET lease_expires_at = ?, updated_at = ? WHERE ${owned}`).run(until, now, habitatId, id, lease.owner, lease.attempt, now).changes === 1;
     },
-    checkpoint(id, owner, checkpoint) {
+    checkpoint(id, lease, checkpoint) {
       const now = iso();
-      return db.prepare(`UPDATE jobs SET checkpoint_json = ?, updated_at = ? WHERE ${owned}`).run(JSON.stringify(checkpoint ?? null), now, habitatId, id, owner, now).changes === 1;
+      return db.prepare(`UPDATE jobs SET checkpoint_json = ?, updated_at = ? WHERE ${owned}`).run(JSON.stringify(checkpoint ?? null), now, habitatId, id, lease.owner, lease.attempt, now).changes === 1;
     },
-    finish(id, owner, outcome) {
+    finish(id, lease, outcome) {
       const now = iso();
       const result = outcome.status === 'succeeded' && outcome.result !== undefined ? JSON.stringify(outcome.result) : null;
       const error = outcome.status === 'failed' ? outcome.error.slice(0, 500) : null;
       return (
         db
           .prepare(`UPDATE jobs SET status = ?, result_json = ?, last_error = COALESCE(?, last_error), lease_owner = NULL, lease_expires_at = NULL, updated_at = ? WHERE ${owned}`)
-          .run(outcome.status, result, error, now, habitatId, id, owner, now).changes === 1
+          .run(outcome.status, result, error, now, habitatId, id, lease.owner, lease.attempt, now).changes === 1
       );
     },
-    release(id, owner, runAfter, error) {
+    release(id, lease, runAfter, error) {
       const now = iso();
       return (
         db
           .prepare(`UPDATE jobs SET status = 'queued', run_after = ?, last_error = COALESCE(?, last_error), lease_owner = NULL, lease_expires_at = NULL, updated_at = ? WHERE ${owned}`)
-          .run(runAfter, error?.slice(0, 500) ?? null, now, habitatId, id, owner, now).changes === 1
+          .run(runAfter, error?.slice(0, 500) ?? null, now, habitatId, id, lease.owner, lease.attempt, now).changes === 1
       );
     },
     cancel(id) {

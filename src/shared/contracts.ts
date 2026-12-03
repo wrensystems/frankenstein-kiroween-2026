@@ -798,12 +798,14 @@ export const ProviderInfo = z.object({
 });
 export type ProviderInfo = z.infer<typeof ProviderInfo>;
 
-/** The one durable spending row for a provider account (e.g. openai, US$10.00 maximum). */
+/** The one durable spending row for a provider account (e.g. openai, US$10.00), in the machine-wide spend ledger. */
 export const ProviderBudget = z.object({
   account: z.string(),
   maxUsd: z.number(),
   reservedUsd: z.number(),
   spentUsd: z.number(),
+  /** A charge exceeded its reservation: nothing more is reserved until a person reviews it. */
+  exhausted: z.boolean(),
   updatedAt: IsoTime,
 });
 export type ProviderBudget = z.infer<typeof ProviderBudget>;

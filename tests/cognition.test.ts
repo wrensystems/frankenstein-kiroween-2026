@@ -11,14 +11,16 @@ import { execute } from '../src/server/executor';
 import { payloadFingerprint } from '../src/server/fingerprint';
 import { reconcileUnknownEffects } from '../src/server/reconcile';
 import { seedHabitat } from '../src/server/seed';
+import { openSpendLedger, type SpendLedger } from '../src/server/spend-ledger';
+import { leaseOf } from '../src/server/store-work';
 import { Registry } from '../src/server/registry';
 import { migrate, openStore } from '../src/server/store';
 
 const T0 = '2026-12-03T12:00:00.000Z';
 
-function clockedStore(file = ':memory:') {
+function clockedStore(file = ':memory:', spend?: SpendLedger) {
   let now = new Date(T0);
-  const store = openStore(file, () => now);
+  const store = openStore(file, () => now, { spend });
   for (const id of ['hab_a', 'hab_b']) store.upsertHabitat({ id, name: `${id} (fictional)`, dataOrigin: 'fictional', city: 'Halifax', zone: 'America/Halifax', description: id });
   return { store, advance: (ms: number) => (now = new Date(now.getTime() + ms)) };
 }
@@ -66,11 +68,18 @@ describe('memory seam: claims, links, FTS5', () => {
   it('forget purges text, quote and the FTS entry but keeps non-content metadata', () => {
     const { store } = clockedStore();
     const a = store.memory('hab_a');
-    const c = a.add(claim('My neighbour Ottoline borrowed the ladder'));
-    const gone = a.setStatus(c.id, 'forgotten', 'person asked');
-    expect(gone).toMatchObject({ text: '', status: 'forgotten', domain: 'interests', source: { kind: 'turn_message', id: 'msg_1' } });
+    const old = a.add(claim('My neighbour Ottoline borrowed the ladder', { uncertaintyNote: 'Ottoline or Ottilie?' }));
+    const { claim: c } = a.supersede(old.id, claim('Ottoline borrowed the ladder and the saw'), 'Ottoline also took the saw');
+    a.link({ fromClaimId: old.id, toClaimId: c.id, kind: 'supports', note: 'Ottoline again' });
+    const gone = a.setStatus(c.id, 'forgotten', 'forget what I said about Ottoline');
+    expect(gone).toMatchObject({ text: '', status: 'forgotten', statusReason: null, domain: 'interests', source: { kind: 'turn_message', id: 'msg_1' } });
     expect(gone.source.quote).toBeUndefined();
-    expect(a.search('Ottoline', { status: ['active', 'superseded', 'withdrawn', 'forgotten'] })).toHaveLength(0);
+    expect(gone.uncertaintyNote).toBeUndefined();
+    expect(a.links([c.id, old.id])).toEqual([]);
+    const row = store.db.prepare(`SELECT * FROM claims WHERE id = ?`).get(c.id);
+    expect(JSON.stringify(row)).not.toContain('Ottoline');
+    expect(JSON.stringify(store.db.prepare(`SELECT * FROM claim_links`).all())).not.toContain('Ottoline');
+    expect(a.search('saw', { status: ['active', 'superseded', 'withdrawn', 'forgotten'] })).toHaveLength(0);
     expect(() => a.setFlags(c.id, { consentFutureUse: true })).toThrow(/No changeable claim/);
   });
 
@@ -115,16 +124,35 @@ describe('work seam: intentions, leased jobs, invitations', () => {
     const first = store.leaseJobs('worker-1', { leaseMs: 1000 });
     expect(first.map((j) => [j.id, j.attempts, j.leaseOwner])).toEqual([[job.id, 1, 'worker-1']]);
     expect(store.leaseJobs('worker-2', { leaseMs: 1000 })).toEqual([]);
-    expect(w.checkpoint(job.id, 'worker-2', { step: 1 })).toBe(false);
-    expect(w.checkpoint(job.id, 'worker-1', { step: 1 })).toBe(true);
-    expect(w.heartbeat(job.id, 'worker-1', 1000)).toBe(true);
+    const lease1 = leaseOf(first[0]!);
+    expect(w.checkpoint(job.id, { owner: 'worker-2', attempt: 1 }, { step: 1 })).toBe(false);
+    expect(w.checkpoint(job.id, lease1, { step: 1 })).toBe(true);
+    expect(w.heartbeat(job.id, lease1, 1000)).toBe(true);
 
     advance(1500); // worker-1 died
     const second = store.leaseJobs('worker-2', { leaseMs: 1000 });
     expect(second[0]).toMatchObject({ id: job.id, attempts: 2, leaseOwner: 'worker-2', checkpoint: { step: 1 } });
-    expect(w.finish(job.id, 'worker-1', { status: 'succeeded' })).toBe(false);
-    expect(w.finish(job.id, 'worker-2', { status: 'succeeded', result: { seen: 'clear' } })).toBe(true);
+    expect(w.finish(job.id, lease1, { status: 'succeeded' })).toBe(false);
+    expect(w.finish(job.id, leaseOf(second[0]!), { status: 'succeeded', result: { seen: 'clear' } })).toBe(true);
     expect(w.getJob(job.id)).toMatchObject({ status: 'succeeded', leaseOwner: null, result: { seen: 'clear' } });
+  });
+
+  it('fences a stale worker that re-leases under the same owner name (attempt is the generation token)', () => {
+    const { store, advance } = clockedStore();
+    const w = store.work('hab_a');
+    const { job } = w.enqueue({ kind: 'intention.check', maxAttempts: 3 });
+    const stale = leaseOf(store.leaseJobs('stable-worker-name', { leaseMs: 1000 })[0]!);
+    advance(1500);
+    const fresh = leaseOf(store.leaseJobs('stable-worker-name', { leaseMs: 1000 })[0]!);
+    expect([stale.attempt, fresh.attempt]).toEqual([1, 2]);
+    for (const move of [
+      () => w.heartbeat(job.id, stale, 1000),
+      () => w.checkpoint(job.id, stale, { from: 'stale' }),
+      () => w.release(job.id, stale, T0),
+      () => w.finish(job.id, stale, { status: 'succeeded' }),
+    ]) expect(move()).toBe(false);
+    expect(w.getJob(job.id)).toMatchObject({ status: 'leased', attempts: 2, checkpoint: null });
+    expect(w.finish(job.id, fresh, { status: 'failed', error: 'no forecast' })).toBe(true);
   });
 
   it('fails a job whose attempts are spent, releases and cancels, and finds due and expired intentions', () => {
@@ -137,8 +165,8 @@ describe('work seam: intentions, leased jobs, invitations', () => {
     expect(w.getJob(job.id)).toMatchObject({ status: 'failed', lastError: expect.stringMatching(/attempts exhausted/) });
 
     const { job: later } = w.enqueue({ kind: 'research.assignment' });
-    store.leaseJobs('w1', { leaseMs: 1000, kinds: ['research.assignment'] });
-    expect(w.release(later.id, 'w1', '2026-12-04T00:00:00.000Z', 'waiting for a grant')).toBe(true);
+    const leased = store.leaseJobs('w1', { leaseMs: 1000, kinds: ['research.assignment'] });
+    expect(w.release(later.id, leaseOf(leased[0]!), '2026-12-04T00:00:00.000Z', 'waiting for a grant')).toBe(true);
     expect(store.leaseJobs('w1', { leaseMs: 1000 })).toEqual([]); // not due yet
     expect(w.cancel(later.id)).toBe(true);
     expect(w.listJobs(['cancelled'])).toHaveLength(1);
@@ -184,39 +212,64 @@ describe('work seam: intentions, leased jobs, invitations', () => {
   });
 });
 
-describe('global provider budget', () => {
-  it('two connections reserving concurrently cannot exceed the US$10.00 account cap; unknown cost stays reserved across restart', () => {
+describe('global provider budget (one machine-wide ledger)', () => {
+  const P = 'openai-responses';
+
+  it("two habitat database files cannot together reserve more than the account's US$10.00; unknown cost stays reserved", () => {
     const dir = mkdtempSync(join(tmpdir(), 'fk-budget-'));
-    const file = join(dir, 'budget.db');
+    const ledgerFile = join(dir, 'provider-budget.sqlite');
     try {
-      const one = clockedStore(file).store;
-      const two = openStore(file); // a second connection, as a second process would have
-      // Each habitat has its own generous grant; only the global row can stop them.
-      const g1 = one.createInferenceGrant({ habitatId: 'hab_a', actorId: 's1', providerId: 'openai-responses', maxCostUsd: 20, hours: 1 });
-      const g2 = two.createInferenceGrant({ habitatId: 'hab_b', actorId: 's2', providerId: 'openai-responses', maxCostUsd: 20, hours: 1 });
-      expect(one.providerBudget('openai')).toMatchObject({ maxUsd: 10, reservedUsd: 0, spentUsd: 0 });
+      // Two different databases (two checkouts or qualification DBs), each with its own connection to the one ledger.
+      const one = clockedStore(join(dir, 'a.db'), openSpendLedger(ledgerFile)).store;
+      const two = clockedStore(join(dir, 'b.db'), openSpendLedger(ledgerFile)).store;
+      const g2 = two.createInferenceGrant({ habitatId: 'hab_b', actorId: 's2', providerId: P, maxCostUsd: 20, hours: 1 });
+      one.createInferenceGrant({ habitatId: 'hab_a', actorId: 's1', providerId: P, maxCostUsd: 20, hours: 1 });
+      expect(one.providerBudget('openai')).toMatchObject({ maxUsd: 10, reservedUsd: 0, spentUsd: 0, exhausted: false });
 
-      const results = [one.reserveInference('hab_a', 'openai-responses', 'openai', 6, null), two.reserveInference('hab_b', 'openai-responses', 'openai', 6, null)];
-      expect(results.filter(Boolean)).toHaveLength(1);
-      expect(two.reserveInference('hab_b', 'openai-responses', 'openai', 4, null)).toBeDefined(); // exactly to the cap
-      expect(one.reserveInference('hab_a', 'openai-responses', 'openai', 0.01, null)).toBeUndefined();
+      const first = one.reserveInference('hab_a', P, 'openai', 1, null);
+      expect(first).toBeDefined();
+      expect(two.reserveInference('hab_b', P, 'openai', 10, null)).toBeUndefined(); // Sol's probe: refused now
+      expect(two.listInferenceGrants('hab_b').find((g) => g.id === g2.id)).toMatchObject({ reservedUsd: 0 }); // refusal touched nothing
+      expect(two.reserveInference('hab_b', P, 'openai', 9, null)).toBeDefined(); // exactly to the cap
+      expect(one.reserveInference('hab_a', P, 'openai', 0.01, null)).toBeUndefined();
       expect(two.providerBudget('openai')).toMatchObject({ reservedUsd: 10 });
-      // The refused reservation left the grant untouched.
-      expect(two.listInferenceGrants('hab_b').find((g) => g.id === g2.id)).toMatchObject({ reservedUsd: 4 });
-      expect(one.reserveInference('hab_a', 'openai-responses', 'no-such-account', 0.01, null)).toBeUndefined();
+      expect(one.reserveInference('hab_a', P, 'no-such-account', 0.01, null)).toBeUndefined();
 
-      // No reported cost: the charge is ambiguous and stays reserved, durably.
-      const r = results.find(Boolean)!;
-      const owner = r.grantId === g1.id ? one : two;
-      owner.settleInference(r.grantId === g1.id ? 'hab_a' : 'hab_b', r.usageId, { inputTokens: 10 });
+      // No reported cost: ambiguous, stays reserved in the ledger, durably.
+      one.settleInference('hab_a', first!.usageId, { inputTokens: 10 });
+      one.spend!.close();
+      two.spend!.close();
+      const reopened = openSpendLedger(ledgerFile);
+      expect(reopened.get('openai')).toMatchObject({ reservedUsd: 10, spentUsd: 0 });
+      reopened.close();
       one.close();
       two.close();
-      const reopened = openStore(file);
-      expect(reopened.providerBudget('openai')).toMatchObject({ reservedUsd: 10, spentUsd: 0 });
-      reopened.close();
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it('a store without the ledger never reserves', () => {
+    const { store } = clockedStore();
+    store.createInferenceGrant({ habitatId: 'hab_a', actorId: 's1', providerId: P, maxCostUsd: 5, hours: 1 });
+    expect(store.reserveInference('hab_a', P, 'openai', 0.01, null)).toBeUndefined();
+  });
+
+  it('a charge above its reservation exhausts the account before another call, and keeps the observed cost', () => {
+    const { store } = clockedStore(':memory:', openSpendLedger(':memory:'));
+    const grant = store.createInferenceGrant({ habitatId: 'hab_a', actorId: 's1', providerId: P, maxCostUsd: 5, hours: 1 });
+    store.createInferenceGrant({ habitatId: 'hab_b', actorId: 's2', providerId: P, maxCostUsd: 5, hours: 1 });
+    const a = store.reserveInference('hab_a', P, 'openai', 1, null)!;
+    const b = store.reserveInference('hab_b', P, 'openai', 1, null)!;
+    expect(store.settleInference('hab_a', a.usageId, { costUsd: 2 })).toEqual({ breach: true });
+    expect(store.providerBudget('openai')).toMatchObject({ exhausted: true, spentUsd: 2, reservedUsd: 1 });
+    expect(store.db.prepare(`SELECT cost_micros FROM inference_usage WHERE id = ?`).get(a.usageId)).toEqual({ cost_micros: 2_000_000 });
+    expect(store.listInferenceGrants('hab_a').find((g) => g.id === grant.id)).toMatchObject({ status: 'revoked', reservedUsd: 0 });
+    // Headroom remains (10 - 3) but nothing more is reserved until a person reviews the breach.
+    expect(store.reserveInference('hab_b', P, 'openai', 0.01, null)).toBeUndefined();
+    // The call already in flight still settles.
+    expect(store.settleInference('hab_b', b.usageId, { costUsd: 0.5 })).toEqual({ breach: false });
+    expect(store.providerBudget('openai')).toMatchObject({ spentUsd: 2.5, reservedUsd: 0, exhausted: true });
   });
 });
 

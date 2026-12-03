@@ -7,7 +7,7 @@
 - [x] 1.4 Global `provider_budgets` row (openai US$10.00) reserved with grant and usage in one transaction. _R3_
 - [x] 1.5 `TurnRequest.mediaIds`; stream events; cancelled turns; cancel route stub. _R4.1–R4.2_
 - [x] 1.6 Kinds tarot, chart, story, nutrition, note, research, invitation. _R4.3_
-- [x] 1.7 Pinned `openai` 7.69.0 and `playwright-core` 1.65.2 (no browser download). 
+- [x] 1.7 Pinned `openai` 7.69.0 and `playwright-core` 1.65.2 (no browser download).
 - [x] 1.8 Offline contract tests (`tests/cognition.test.ts`). _R5_
 
 ## After the gate (each lane branches from the A1 merge)

@@ -5,6 +5,7 @@ import { buildApp, isLoopbackHost } from './app';
 import { selectProvider } from './inference';
 import { discoverServices, loadRecall, startServices } from './lifecycle';
 import { reconcileUnknownEffects } from './reconcile';
+import { openSpendLedger } from './spend-ledger';
 import { discoverOrgans } from './registry';
 import { seedHabitats } from './seed';
 import { openStore } from './store';
@@ -13,6 +14,16 @@ export interface BootOptions {
   root: string;
   /** Present in dev: Vite serves the client from source in middleware mode. */
   vite?: ViteDevServer;
+}
+
+/**
+ * The one provider spend ledger for this machine user, shared by every data
+ * dir, checkout and qualification database. Deliberately NOT moved by
+ * FRANKENSTEIN_DATA_DIR or FRANKENSTEIN_DB; tests pass their own ledger to openStore.
+ */
+export function providerBudgetFile(): string {
+  const base = process.env.LOCALAPPDATA ?? process.env.XDG_DATA_HOME ?? join(homedir(), '.local', 'share');
+  return join(base, 'frankenstein', 'provider-budget.sqlite');
 }
 
 /**
@@ -29,7 +40,8 @@ export function dataDir(): string {
 /** Start the single web process: store, registry, provider, routes and client. */
 export async function boot({ root, vite }: BootOptions) {
   const dbFile = resolve(process.env.FRANKENSTEIN_DB ?? join(dataDir(), 'frankenstein.db'));
-  const store = openStore(dbFile);
+  const spend = openSpendLedger(providerBudgetFile());
+  const store = openStore(dbFile, undefined, { spend });
   const habitats = seedHabitats(store);
   const defaultHabitatId = process.env.FRANKENSTEIN_HABITAT ?? habitats[0]?.id;
   if (!defaultHabitatId || !store.getHabitat(defaultHabitatId)) {
@@ -86,6 +98,7 @@ export async function boot({ root, vite }: BootOptions) {
     await app.close();
     await vite?.close();
     store.close();
+    spend.close();
     process.exit(0);
   };
   process.once('SIGINT', close);

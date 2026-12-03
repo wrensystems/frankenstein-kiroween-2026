@@ -21,7 +21,10 @@ export interface MemoryStore {
   list(filter?: { status?: ClaimStatus[]; domain?: string; sourceId?: string; limit?: number }): ClaimRecord[];
   /** FTS5 over claim text, best first. Default statuses: active only. No other filtering. */
   search(text: string, opts?: { status?: ClaimStatus[]; limit?: number }): ClaimHit[];
-  /** Compare-and-set along CLAIM_TRANSITIONS; throws on an illegal move. `forgotten` purges text and quote. */
+  /**
+   * Compare-and-set along CLAIM_TRANSITIONS; throws on an illegal move. `forgotten`
+   * purges text, quote, uncertainty note and reason, and deletes every link touching the claim.
+   */
   setStatus(id: string, status: ClaimStatus, reason?: string): ClaimRecord;
   setFlags(id: string, flags: { consentFutureUse?: boolean; excludedFromModel?: boolean }): ClaimRecord;
   link(l: { fromClaimId: string; toClaimId: string; kind: ClaimLinkKind; note?: string }): ClaimLink;
@@ -70,8 +73,11 @@ export function memoryStore(db: Db, habitatId: string, iso: () => string): Memor
              uncertainty_note = CASE WHEN ? THEN NULL ELSE uncertainty_note END
            WHERE habitat_id = ? AND id = ? AND status = ?`,
         )
-        .run(status, reason ?? null, iso(), purge ? 1 : 0, purge ? 1 : 0, purge ? 1 : 0, habitatId, id, current.status).changes;
+        // Forgetting keeps no free text at all, not even the caller's reason.
+        .run(status, purge ? null : (reason ?? null), iso(), purge ? 1 : 0, purge ? 1 : 0, purge ? 1 : 0, habitatId, id, current.status).changes;
       if (changed !== 1) throw new Error(`Claim ${id} changed concurrently`);
+      // Links carry free-text notes and point at the purged content: remove every link touching it.
+      if (purge) db.prepare(`DELETE FROM claim_links WHERE habitat_id = ? AND (from_claim_id = ? OR to_claim_id = ?)`).run(habitatId, id, id);
       return get(id)!;
     })();
 

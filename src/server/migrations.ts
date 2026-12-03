@@ -458,16 +458,7 @@ export const migrations: { version: number; name: string; sql: string }[] = [
         updated_at TEXT NOT NULL
       );
 
-      -- One durable spending row per provider account, shared by every habitat and grant (micro-USD).
-      CREATE TABLE provider_budgets (
-        account TEXT PRIMARY KEY,
-        max_micros INTEGER NOT NULL CHECK (max_micros > 0),
-        reserved_micros INTEGER NOT NULL DEFAULT 0,
-        spent_micros INTEGER NOT NULL DEFAULT 0,
-        updated_at TEXT NOT NULL,
-        CHECK (reserved_micros >= 0 AND spent_micros >= 0 AND reserved_micros + spent_micros <= max_micros)
-      );
-      INSERT INTO provider_budgets (account, max_micros, updated_at) VALUES ('openai', 10000000, '2026-12-03T00:00:00.000Z');
+      -- The account budget itself lives in the machine-wide spend ledger (src/server/spend-ledger.ts).
       ALTER TABLE inference_usage ADD COLUMN account TEXT;
     `,
   },
