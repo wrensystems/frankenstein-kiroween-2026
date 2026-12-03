@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { Artifact, OrganFailure, OrganResult, type Organ } from '../src/shared/contracts';
-import { execute } from '../src/server/executor';
+import { execute, targetWithin } from '../src/server/executor';
 import { payloadFingerprint } from '../src/server/fingerprint';
 import { Registry, discoverOrgans } from '../src/server/registry';
 import { openStore } from '../src/server/store';
@@ -53,6 +53,48 @@ describe('organ registry contract', () => {
     if (opts.approve !== false) store.approve('hab_test', 'ses_test', a.id);
     return store;
   }
+
+  describe('write targets', () => {
+    it('refuses to register a write or delegate organ without target() or allowed targets', () => {
+      const { target: _t, ...noTarget } = write(async () => { throw new Error('x'); });
+      expect(() => new Registry([noTarget as Organ])).toThrow(/must declare target/);
+      expect(() => new Registry([{ ...write(async () => { throw new Error('x'); }), allowedTargets: [] } as Organ])).toThrow(/must declare target/);
+      expect(() => new Registry([{ ...noTarget, effect: 'delegate' } as Organ])).toThrow(/must declare target/);
+    });
+
+    it('matches URL targets by origin and path boundary, never by raw prefix', () => {
+      const allowed = 'https://api.example.com/api/v1/tasks';
+      expect(targetWithin('https://api.example.com/api/v1/tasks', allowed)).toBe(true);
+      expect(targetWithin('https://api.example.com/api/v1/tasks/123', allowed)).toBe(true);
+      expect(targetWithin('https://api.example.com.evil/api/v1/tasks', allowed)).toBe(false);
+      expect(targetWithin('https://api.example.com.evil', 'https://api.example.com')).toBe(false);
+      expect(targetWithin('https://api.example.com@evil.example/api/v1/tasks', allowed)).toBe(false);
+      expect(targetWithin('https://api.example.com:8443/api/v1/tasks', allowed)).toBe(false);
+      expect(targetWithin('http://api.example.com/api/v1/tasks', allowed)).toBe(false);
+      expect(targetWithin('https://api.example.com/api/v1/tasksevil', allowed)).toBe(false);
+      expect(targetWithin('https://api.example.com/api/v1/tasks?x=1', allowed)).toBe(false);
+      expect(targetWithin('https://api.example.com/anything', 'https://api.example.com')).toBe(true);
+    });
+
+    it('matches namespace targets only at a "/" boundary', () => {
+      expect(targetWithin('tasks:test/inbox', 'tasks:test')).toBe(true);
+      expect(targetWithin('tasks:test', 'tasks:test')).toBe(true);
+      expect(targetWithin('tasks:testing', 'tasks:test')).toBe(false);
+      expect(targetWithin('todoist:project/1', 'todoist:')).toBe(true);
+      expect(targetWithin('https://tasks.example/x', 'tasks:')).toBe(false);
+    });
+
+    it('refuses a lookalike host at execution even with an approval for it', async () => {
+      const lookalike = { ...write(async () => { throw new Error('must not run'); }), allowedTargets: ['https://api.example.com'], target: () => 'https://api.example.com.evil/tasks' };
+      const store = openStore(':memory:');
+      store.upsertHabitat({ id: 'hab_test', name: 'T', dataOrigin: 'fictional', city: 'Chicago', zone: 'America/Chicago', description: 't' });
+      const fp = payloadFingerprint('task.create', 'https://api.example.com.evil/tasks', { q: 'x' });
+      const a = store.createApproval({ habitatId: 'hab_test', actorId: 'ses_test', capability: 'task.create', effect: 'write', target: 'https://api.example.com.evil/tasks', payload: { q: 'x' }, payloadFingerprint: fp, ttlMs: 60_000 });
+      store.approve('hab_test', 'ses_test', a.id);
+      const out = await execute({ registry: new Registry([lookalike]), store }, { capability: 'task.create', args: { q: 'x' } }, host(new Date()));
+      expect(out).toMatchObject({ ok: false, failure: { state: 'permission_missing', message: expect.stringMatching(/may not write to https:\/\/api\.example\.com\.evil/) } });
+    });
+  });
 
   describe('write authorization', () => {
     const ok = write(async (_args, ctx) => {
@@ -127,8 +169,9 @@ describe('organ registry contract', () => {
   it('refuses an organ that is not ready, with its next step', async () => {
     const unlinked: Organ<object, null> = {
       name: 'task.create', title: 'Tasks', description: 't', effect: 'write', args: z.object({}), result: z.null(),
-      allowedTargets: [], requiredGrants: ['tasks.write'], dataClasses: ['habitat_text'], timeoutMs: 100, artifactKinds: ['task'],
+      allowedTargets: ['tasks:test'], requiredGrants: ['tasks.write'], dataClasses: ['habitat_text'], timeoutMs: 100, artifactKinds: ['task'],
       connection: () => ({ state: 'unlinked', nextStep: 'Link the task service in Settings.' }),
+      target: () => 'tasks:test/inbox',
       run: async () => { throw new Error('must not run'); },
     };
     const out = await execute({ registry: new Registry([unlinked]), store: openStore(':memory:') }, { capability: 'task.create', args: {} }, host(new Date()));

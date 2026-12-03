@@ -7,8 +7,6 @@ const TURN_DEADLINE_MS = 30_000;
 const MAX_CALLS = 3;
 const MAX_ROUNDS = 3;
 const HISTORY_TURNS = 8;
-/** Cost reserved per live provider call against the habitat's egress grant. */
-const CALL_RESERVE_USD = Number(process.env.FRANKENSTEIN_INFERENCE_CALL_RESERVE_USD ?? '0.05');
 
 /**
  * POST /api/turns streams NDJSON TurnEvents. The server derives the habitat
@@ -72,11 +70,17 @@ const turns: FastifyPluginAsync = async (app) => {
       for (let round = 0; round < MAX_ROUNDS; round++) {
         let proposedThisRound = 0;
         // A provider that sends data off the machine needs a server-issued grant and a reserved cost cap per call.
+        const input = { text: turn.text, items: [...items], evidence: [], tools, invoke: round === 0 ? turn.invoke : undefined, round };
         let egress: EgressReservation | undefined;
         if (provider.info.egress) {
-          egress = store.reserveInference(habitatId, provider.info.id, CALL_RESERVE_USD, turnId);
+          // Reserve this call's conservative maximum cost before anything leaves the machine, or refuse.
+          const bound = provider.maxCost ? provider.maxCost(input) : { ok: false as const, reason: 'The provider gives no cost bound.' };
+          egress = bound.ok ? store.reserveInference(habitatId, provider.info.id, bound.maxUsd, turnId) : undefined;
           if (!egress) {
-            const text = ` is not approved for this habitat, or its spending ceiling is reached. Nothing was sent.`;
+            const why = bound.ok
+              ? "is not approved for this habitat, or this call's maximum cost exceeds what is left of its ceiling"
+              : `refused this call: ${bound.reason}`;
+            const text = `${provider.info.label} ${why}. Nothing was sent.`;
             store.addCreatureText(turnId, habitatId, text);
             send({ type: 'text', text });
             break;
@@ -84,10 +88,7 @@ const turns: FastifyPluginAsync = async (app) => {
         }
         let usage: { inputTokens?: number; outputTokens?: number; costUsd?: number } = {};
         try {
-        for await (const rawStep of provider.propose(
-          { text: turn.text, items: [...items], evidence: [], tools, invoke: round === 0 ? turn.invoke : undefined, round, egress },
-          abort.signal,
-        )) {
+        for await (const rawStep of provider.propose({ ...input, egress }, abort.signal)) {
           const step = InferenceStep.parse(rawStep);
           if (step.type === 'usage') {
             usage = { inputTokens: step.inputTokens, outputTokens: step.outputTokens, costUsd: step.costUsd };

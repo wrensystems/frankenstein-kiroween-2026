@@ -107,8 +107,10 @@ describe('HTTP boundary, approvals and egress grants', () => {
 
   it('sends nothing to a live provider without a grant, and reserves and settles with one', async () => {
     const seen: (EgressReservation | undefined)[] = [];
+    let bound: { ok: true; maxUsd: number } | { ok: false; reason: string } = { ok: true, maxUsd: 0.05 };
     const live: InferenceProvider = {
       info: { id: 'test-live', label: 'Test live provider', kind: 'live', model: 'm', modalities: ['text'], toolCalling: false, egress: true },
+      maxCost: () => bound,
       async *propose(input) {
         seen.push(input.egress);
         yield { type: 'text', text: 'hello' };
@@ -125,6 +127,17 @@ describe('HTTP boundary, approvals and egress grants', () => {
     expect(seen[0]).toMatchObject({ grantId: grant.id, providerId: 'test-live', reservedUsd: 0.05 });
     const after = store.listInferenceGrants(grant.habitatId)[0]!;
     expect(after).toMatchObject({ reservedUsd: 0, spentUsd: 0.01 });
+
+    // A bound above what is left of the ceiling (0.19) is refused before dispatch.
+    bound = { ok: true, maxUsd: 0.5 };
+    const tooDear = await turnEvents({ text: 'hi' });
+    expect(tooDear.find((e) => e.type === 'text')).toMatchObject({ text: expect.stringMatching(/maximum cost exceeds/) });
+    // A provider that cannot bound the call (e.g. unknown model) is refused too.
+    bound = { ok: false, reason: 'No pinned price for model "m".' };
+    const unknown = await turnEvents({ text: 'hi' });
+    expect(unknown.find((e) => e.type === 'text')).toMatchObject({ text: expect.stringMatching(/No pinned price/) });
+    expect(seen).toHaveLength(1);
+    expect(store.listInferenceGrants(grant.habitatId)[0]).toMatchObject({ reservedUsd: 0, spentUsd: 0.01 });
     await app.close();
   });
 });

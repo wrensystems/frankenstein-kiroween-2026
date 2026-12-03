@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { InferenceInput, InferenceItem, InferenceProvider, InferenceStep, ToolDescription } from '../../shared/contracts';
+import { MODEL_PRICES, boundInputTokens, maxCallCost, reportedCost, type ModelPrice } from './pricing';
 
 /**
  * OpenAI Responses API adapter (text, selected images, named function tools).
@@ -14,7 +15,7 @@ export const toToolName = (capability: string) => capability.replace(/\./g, '__'
 export const fromToolName = (name: string) => name.replace(/__/g, '.');
 
 type ResponsesInputItem =
-  | { role: 'user' | 'assistant'; content: ({ type: 'input_text' | 'output_text'; text: string } | { type: 'input_image'; image_url: string })[] }
+  | { role: 'user' | 'assistant'; content: ({ type: 'input_text' | 'output_text'; text: string } | { type: 'input_image'; image_url: string; detail: 'low' })[] }
   | { type: 'function_call'; call_id: string; name: string; arguments: string }
   | { type: 'function_call_output'; call_id: string; output: string };
 
@@ -45,7 +46,7 @@ function toInputItems(item: InferenceItem): ResponsesInputItem[] {
           : { role: 'assistant', content: [{ type: 'output_text', text: item.text }] },
       ];
     case 'image':
-      return [{ role: 'user', content: [{ type: 'input_image', image_url: item.url }] }];
+      return [{ role: 'user', content: [{ type: 'input_image', image_url: item.url, detail: 'low' }] }];
     case 'tool_call':
       return [{ type: 'function_call', call_id: item.callId, name: toToolName(item.capability), arguments: JSON.stringify(item.args ?? {}) }];
     case 'tool_result':
@@ -97,13 +98,26 @@ export interface ResponsesOptions {
   apiKey: string;
   model: string;
   instructions: string;
-  /** Caps output per call so a reservation can cover it. */
+  /** Caps output (including reasoning) per call so the reservation bounds it. Default 800. */
   maxOutputTokens?: number;
+  /** Pinned price table; defaults to MODEL_PRICES. */
+  prices?: Readonly<Record<string, ModelPrice>>;
   /** Injectable for tests; defaults to POST https://api.openai.com/v1/responses. shortcut: raw fetch; switch to the pinned official SDK at live qualification. */
   transport?: (body: unknown, signal: AbortSignal) => Promise<unknown>;
 }
 
 export function openAIResponsesProvider(opts: ResponsesOptions): InferenceProvider {
+  const prices = opts.prices ?? MODEL_PRICES;
+  if (!prices[opts.model]) throw new Error(`openai-responses: no pinned price for model "${opts.model}"; refusing to load it.`);
+  const maxOutputTokens = opts.maxOutputTokens ?? 800;
+  const build = (input: Omit<InferenceInput, 'egress'>) => ({ ...toResponsesRequest(opts.model, input, opts.instructions), max_output_tokens: maxOutputTokens });
+  const maxCost = (input: Omit<InferenceInput, 'egress'>) => {
+    const body = build(input);
+    const images = input.items.filter((i) => i.type === 'image').length;
+    // Image data URLs are counted per image, not by their base64 length.
+    const text = JSON.stringify(body, (_k, v) => (typeof v === 'string' && v.startsWith('data:') ? '' : v));
+    return maxCallCost(opts.model, boundInputTokens(text, images), maxOutputTokens, prices);
+  };
   const transport =
     opts.transport ??
     (async (body: unknown, signal: AbortSignal) => {
@@ -118,13 +132,22 @@ export function openAIResponsesProvider(opts: ResponsesOptions): InferenceProvid
     });
   return {
     info: { id: 'openai-responses', label: `OpenAI ${opts.model} (unqualified)`, kind: 'live', model: opts.model, modalities: ['text', 'image'], toolCalling: true, egress: true },
+    maxCost,
     async *propose(input, signal) {
-      // Refuse to send anything without a server-issued egress grant and a reserved cost cap for this call.
-      if (!input.egress || input.egress.providerId !== 'openai-responses' || !(input.egress.reservedUsd > 0)) {
-        throw new Error('openai-responses: no egress grant with a reserved cost for this call; nothing was sent.');
+      // Refuse to send anything without a grant whose reservation covers this exact call's maximum cost.
+      if (!input.egress || input.egress.providerId !== 'openai-responses') {
+        throw new Error('openai-responses: no egress grant for this call; nothing was sent.');
       }
-      const body = await transport({ ...toResponsesRequest(opts.model, input, opts.instructions), max_output_tokens: opts.maxOutputTokens ?? 800 }, signal);
-      yield* fromResponsesBody(body);
+      const bound = maxCost(input);
+      if (!bound.ok) throw new Error(`openai-responses: ${bound.reason} Nothing was sent.`);
+      if (input.egress.reservedUsd < bound.maxUsd) {
+        throw new Error(`openai-responses: reserved $${input.egress.reservedUsd} is below this call's maximum $${bound.maxUsd}; nothing was sent.`);
+      }
+      const body = await transport(build(input), signal);
+      for (const step of fromResponsesBody(body)) {
+        yield step.type === 'usage' ? { ...step, costUsd: reportedCost(opts.model, step.inputTokens, step.outputTokens, prices) } : step;
+      }
     },
   };
 }
+

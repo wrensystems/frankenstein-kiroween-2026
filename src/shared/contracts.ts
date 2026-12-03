@@ -569,9 +569,11 @@ export interface OrganRegistration<A = unknown, C = unknown> {
   artifactKinds: ArtifactKind[];
   connection(): Connection | Promise<Connection>;
   /**
-   * Write/delegate only: the exact destination these validated arguments will
-   * reach (e.g. "todoist:project/123"). It must start with one of allowedTargets.
-   * The approval binds to it. Defaults to allowedTargets[0].
+   * REQUIRED for write/delegate (registration fails without it): the exact
+   * destination these validated arguments will reach, e.g.
+   * "https://api.todoist.com/api/v1/tasks" or "todoist:project/123". It must
+   * lie within one allowedTargets entry: same URL origin with a path boundary,
+   * or the same namespace continued after "/". The approval binds to it.
    */
   target?(args: A): string;
 }
@@ -684,6 +686,12 @@ export interface InferenceInput {
  */
 export interface InferenceProvider {
   readonly info: ProviderInfo;
+  /**
+   * REQUIRED when info.egress: a conservative maximum cost for this exact call
+   * (pinned price table, bounded input size, max output tokens), or a reason to
+   * refuse it. The host reserves this amount against the grant before dispatch.
+   */
+  maxCost?(input: Omit<InferenceInput, 'egress'>): { ok: true; maxUsd: number } | { ok: false; reason: string };
   propose(input: InferenceInput, signal: AbortSignal): AsyncIterable<InferenceStep>;
 }
 

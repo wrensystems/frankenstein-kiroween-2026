@@ -17,6 +17,9 @@ export class Registry {
       CapabilityName.parse(organ.name);
       if (this.organs.has(organ.name)) throw new Error(`Duplicate organ capability ${organ.name}`);
       if (!(organ.timeoutMs > 0)) throw new Error(`Organ ${organ.name} needs a positive timeoutMs`);
+      if ((organ.effect === 'write' || organ.effect === 'delegate') && (typeof organ.target !== 'function' || organ.allowedTargets.length === 0)) {
+        throw new Error(`Organ ${organ.name} is a ${organ.effect}: it must declare target(args) and at least one allowedTargets entry`);
+      }
       this.organs.set(organ.name, organ);
     }
   }

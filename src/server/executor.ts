@@ -129,12 +129,48 @@ export const requiresApproval = (effect: Effect) => effect === 'write' || effect
 
 /** The exact destination for these validated args, checked against the organ's allowed targets. */
 export function resolveTarget(organ: Organ<any, any>, args: unknown): { ok: true; target: string } | { ok: false; message: string } {
-  const target = organ.target ? organ.target(args) : (organ.allowedTargets[0] ?? '');
-  if (!target) return { ok: false, message: `${organ.title} declares no target for a ${organ.effect}.` };
-  if (!organ.allowedTargets.some((t) => target === t || target.startsWith(t))) {
-    return { ok: false, message: `${organ.title} may not write to ${target}.` };
+  if (!organ.target) return { ok: false, message: `${organ.title} declares no target() for a ${organ.effect}.` };
+  let target: string;
+  try {
+    target = organ.target(args);
+  } catch (err) {
+    return { ok: false, message: `${organ.title} could not name its target: ${(err as Error).message}` };
+  }
+  if (!target || !organ.allowedTargets.some((allowed) => targetWithin(target, allowed))) {
+    return { ok: false, message: `${organ.title} may not write to ${target || '(no target)'}.` };
   }
   return { ok: true, target };
+}
+
+/**
+ * True when `target` is `allowed` or lies beneath it at a real boundary.
+ * URLs (http/https) must have the identical origin, and the path must equal
+ * the allowed path or continue it after a "/". Namespaces ("todoist:project")
+ * must match exactly or continue after "/". Never a raw string prefix, so
+ * https://api.example.com.evil and tasks:testing do not pass.
+ */
+export function targetWithin(target: string, allowed: string): boolean {
+  const asUrl = (s: string) => {
+    if (!/^https?:\/\//i.test(s)) return undefined;
+    try {
+      return new URL(s);
+    } catch {
+      return null;
+    }
+  };
+  const t = asUrl(target);
+  const a = asUrl(allowed);
+  if (t === null || a === null) return false; // malformed URL
+  if (t || a) {
+    if (!t || !a || t.origin !== a.origin) return false;
+    if (t.search || t.hash || t.username || t.password) return false;
+    const base = a.pathname.replace(/\/+$/, '');
+    return base === '' || t.pathname === base || t.pathname.startsWith(`${base}/`);
+  }
+  if (!/^[a-z][a-z0-9+.-]*:/i.test(target) || !/^[a-z][a-z0-9+.-]*:/i.test(allowed)) return false;
+  const base = allowed.replace(/\/+$/, '');
+  if (base.endsWith(':')) return target.startsWith(base) && target.length > base.length; // whole namespace, e.g. "todoist:"
+  return target === base || target.startsWith(`${base}/`);
 }
 
 /** How long a timed-out write/delegate organ may still take to report its own outcome. */
