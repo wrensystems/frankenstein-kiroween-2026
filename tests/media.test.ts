@@ -229,6 +229,22 @@ describe('POST /api/media', () => {
     await app.close();
   });
 
+  it('refuses an upload from a foreign origin or a cross-site request, and stores nothing', async () => {
+    const { app, store } = await makeApp();
+    const before = store.listArtifacts('hab_marrow_lane').length;
+    const m = multipart({ mediaKind: 'still', capture: 'upload' }, { name: 'a.png', type: 'image/png', data: png() });
+    const foreign = await app.inject({ method: 'POST', url: '/api/media', ...m, headers: { ...m.headers, origin: 'https://evil.example' } });
+    expect(foreign.statusCode).toBe(403);
+    expect(foreign.json().error).toBe('forbidden_origin');
+    const crossSite = await app.inject({ method: 'POST', url: '/api/media', ...m, headers: { ...m.headers, 'sec-fetch-site': 'cross-site' } });
+    expect(crossSite.statusCode).toBe(403);
+    expect(store.listArtifacts('hab_marrow_lane').length).toBe(before);
+    // Same-origin upload still works.
+    const ok = await app.inject({ method: 'POST', url: '/api/media', ...m, headers: { ...m.headers, origin: 'http://localhost:80', 'sec-fetch-site': 'same-origin' } });
+    expect(ok.statusCode).toBe(201);
+    await app.close();
+  });
+
   it('refuses an audio file whose declared type disagrees with its signature', async () => {
     const { app } = await makeApp();
     const res = await app.inject({ method: 'POST', url: '/api/media', ...multipart({ mediaKind: 'audio', capture: 'microphone' }, { name: 'a.ogg', type: 'audio/ogg', data: webm() }) });
