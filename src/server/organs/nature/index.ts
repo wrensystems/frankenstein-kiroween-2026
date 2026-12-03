@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import type { Artifact, Organ, Provenance, Rights } from '../../../shared/contracts';
-import { getJson, withLinkOut } from '../books/http';
+import { getJson, withLinkOut } from '../_http/http';
 
 /**
  * nature.find: iNaturalist taxa search (public API, no key). Each result keeps
@@ -89,6 +89,9 @@ const Raw = z.object({
   ),
 });
 
+const IMAGE_HOSTS = ['static.inaturalist.org', 'inaturalist-open-data.s3.amazonaws.com'];
+const onImageHost = (url: string) => URL.canParse(url) && new URL(url).protocol === 'https:' && IMAGE_HOSTS.includes(new URL(url).hostname);
+
 function mapTaxon(r: z.infer<typeof Raw>['results'][number]): z.infer<typeof Taxon> {
   const p = r.default_photo;
   const licence = p ? p.license_code : null;
@@ -96,6 +99,9 @@ function mapTaxon(r: z.infer<typeof Raw>['results'][number]): z.infer<typeof Tax
   let photo: z.infer<typeof Photo>;
   if (!p?.medium_url) {
     photo = { shown: false, licenseCode: null, reason: 'iNaturalist lists no photo for this taxon' };
+  } else if (!onImageHost(p.medium_url)) {
+    // The browser loads the image straight from this URL, so it must be https on a host this organ declares.
+    photo = { shown: false, licenseCode: licence, reason: 'The photo is not on an image host this app loads from', pageUrl: `${SITE}/photos/${p.id}` };
   } else if (licence && SHOWN[licence]) {
     photo = {
       shown: true,
@@ -142,7 +148,13 @@ function rightsFor(t: z.infer<typeof Taxon>): Rights {
 }
 
 function artifactFor(t: z.infer<typeof Taxon>, base: Omit<Provenance, 'source' | 'rights'>): Artifact {
-  const provenance: Provenance = { ...base, source: { name: NAME, url: t.url, upstreamId: String(t.taxonId) }, rights: rightsFor(t) };
+  const provenance: Provenance = {
+    ...base,
+    source: { name: NAME, url: t.url, upstreamId: String(t.taxonId) },
+    rights: rightsFor(t),
+    // The browser fetches the photo straight from iNaturalist's image host, as the museum organs do for the Met.
+    ...(t.photo.shown ? { note: 'The photo loads directly from the iNaturalist image host in your browser.' } : {}),
+  };
   if (t.photo.shown) {
     return {
       id: `inat-${t.taxonId}`,
@@ -176,7 +188,7 @@ const nature: Organ<Args, Content> = {
   effect: 'read',
   args: Args,
   result: Content,
-  allowedTargets: [API, SITE, 'https://static.inaturalist.org', 'https://inaturalist-open-data.s3.amazonaws.com'],
+  allowedTargets: [API, SITE, ...IMAGE_HOSTS.map((h) => `https://${h}`)],
   requiredGrants: [],
   dataClasses: ['public_query'],
   timeoutMs: 12_000,

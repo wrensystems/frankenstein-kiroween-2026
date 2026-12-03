@@ -138,6 +138,91 @@ describe('sky.viewing', () => {
     expect(late.content.conditions).toBe('unknown');
   });
 
+  describe('hand-made forecasts built from a recording', () => {
+    const delhi = { name: 'Delhi', latitudeDeg: 28.6139, longitudeDeg: 77.209 };
+    const DELHI = { place: delhi, zone: 'Asia/Kolkata', date: '2026-12-04' };
+    const phoenixRecording = () => structuredClone(recordings.get([...recordings.keys()].find((k) => k.includes('latitude=33.4') && k.includes('start_date=2026-12-04'))!) as any);
+    const serving = (body: unknown) => (async () => new Response(JSON.stringify(body), { status: 200 })) as unknown as typeof fetch;
+    const dropStep = (f: any, i: number) => Object.values(f.hourly).forEach((a: any) => (Array.isArray(a) ? a.splice(i, 1) : undefined));
+
+    it('reads the forecast in a +05:30 zone, where samples are not on UTC hour marks', async () => {
+      const c = (await viewing(DELHI, { fetch: transport().fetch })).content;
+      expect(c.conditions).toBe('known');
+      expect(c.forecast.darkHoursWithoutForecast).toBe(0);
+      expect(c.hours.length).toBeGreaterThan(8);
+      expect(c.hours.every((h: any) => h.cloudCoverPct !== null && h.visibilityKm !== null)).toBe(true);
+      expect(c.hours[0].at).toMatch(/T\d\d:00:00\+05:30$/);
+      // Recorded visibility never reaches 10 km (haze), so the honest answer is "no window", from real values.
+      expect(c.windows).toEqual([]);
+      expect(c.summary).toMatch(/No possible window/);
+    });
+
+    it('finds a window in a +05:30 zone when the recorded values are clear', async () => {
+      const f = structuredClone(recordings.get([...recordings.keys()].find((k) => k.includes('latitude=28.6'))!) as any);
+      f.hourly.cloud_cover = f.hourly.cloud_cover.map(() => 0);
+      f.hourly.visibility = f.hourly.visibility.map(() => 20_000);
+      const c = (await viewing(DELHI, { fetch: serving(f) })).content;
+      expect(c.windows).toHaveLength(1);
+      expect(c.windows[0].hours).toBe(c.hours.length);
+      expect(c.windows[0].start).toMatch(/T\d\d:00:00\+05:30$/);
+    });
+
+    it('treats a forecast with no samples as unknown, not as a bad night', async () => {
+      const empty = { hourly: { time: [], cloud_cover: [], visibility: [] } };
+      const r = await viewing({ ...PHX, date: '2026-12-04' }, { fetch: serving(empty) });
+      expect(r.content.conditions).toBe('unknown');
+      expect(r.content.forecast.status).toBe('unknown');
+      expect(r.content.windows).toEqual([]);
+      expect(r.content.summary).not.toMatch(/No possible window/);
+      expect(r.content.summary).toMatch(/unknown/);
+      expect(r.provenance.execution).toBe('local');
+    });
+
+    it('says how many dark hours had no forecast when only some do', async () => {
+      const f = phoenixRecording();
+      // Drop 01:00 and 02:00 local on Dec 5 and blank the cloud value at 03:00 (indexes 25-27 of the two days).
+      f.hourly.cloud_cover[27] = null;
+      dropStep(f, 26);
+      dropStep(f, 25);
+      const c = (await viewing({ ...PHX, date: '2026-12-04' }, { fetch: serving(f) })).content;
+      expect(c.conditions).toBe('known');
+      expect(c.forecast.darkHoursWithoutForecast).toBe(3);
+      expect(c.summary).toMatch(/3 of \d+ dark hours had no forecast/);
+      expect(c.windows.map((w: any) => w.hours)).toEqual([1, 2]);
+    });
+
+    it('keeps the live forecast when writing it to the cache fails', async () => {
+      const store = newStore();
+      const real = store.publicCache.bind(store);
+      store.publicCache = (organ: string) => ({
+        ...real(organ),
+        put() {
+          throw new Error('disk full');
+        },
+      });
+      const r = await viewing({ ...PHX, date: '2026-12-04' }, { fetch: transport().fetch, store });
+      expect(r.content.forecast.status).toBe('live');
+      expect(r.content.windows).toHaveLength(1);
+    });
+
+    it('ignores a cache entry that does not parse', async () => {
+      const store = newStore();
+      const t = transport();
+      await viewing({ ...PHX, date: '2026-12-04' }, { fetch: t.fetch, store });
+      // Overwrite the entry the first call saved with the wrong shape.
+      store.publicCache('sky.viewing').put('viewing|33.4|-112.1|America/Phoenix|2026-12-04', { steps: 'not a list' }, 'viewing', {
+        source: { name: 'Open-Meteo' },
+        retrievedAt: RECORDED_AT.toISOString(),
+        rights: { status: 'licensed', credit: 'Open-Meteo' },
+        sensitivity: 'public',
+        dataOrigin: 'public',
+        execution: 'live',
+      });
+      const r = await viewing({ ...PHX, date: '2026-12-04' }, { fetch: offline, store });
+      expect(r.content.conditions).toBe('unknown');
+    });
+  });
+
   it('does not call the service for a night beyond the forecast range', async () => {
     const t = transport();
     const r = await viewing({ ...PHX, date: '2027-03-01' }, { fetch: t.fetch });

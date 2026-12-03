@@ -1,5 +1,5 @@
 // Record dated Open-Meteo, Open Library and iNaturalist responses for the offline world-organ tests.
-// Usage: node scripts/record-world.mjs
+// Usage: node scripts/record-world.mjs [name-filter]   (a filter records only matching jobs, e.g. "delhi")
 // The request URLs must match what the organs build (sky_viewing, books, nature).
 // Responses are stored unchanged; nothing is illustrative except where noted.
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -20,6 +20,8 @@ const jobs = [
   ['open-meteo', 'phoenix-2026-12-04', METEO, meteo('33.4', '-112.1', 'America/Phoenix', '2026-12-04', '2026-12-05')],
   ['open-meteo', 'phoenix-2026-12-05', METEO, meteo('33.4', '-112.1', 'America/Phoenix', '2026-12-05', '2026-12-06')],
   ['open-meteo', 'calgary-2026-12-03', METEO, meteo('51.0', '-114.1', 'America/Edmonton', '2026-12-03', '2026-12-04')],
+  // A +05:30 zone: Open-Meteo stamps fall on :30 UTC marks, not UTC hours.
+  ['open-meteo', 'delhi-2026-12-04', METEO, meteo('28.6', '77.2', 'Asia/Kolkata', '2026-12-04', '2026-12-05')],
   ['openlibrary', 'search-frankenstein', OL, `https://openlibrary.org/search.json?q=frankenstein&limit=3&fields=${FIELDS}`],
   ['openlibrary', 'work-OL450063W-head', OL, 'https://openlibrary.org/search.json?q=key%3A%2Fworks%2FOL450063W&limit=1&fields=key,title,author_name,first_publish_year,edition_count'],
   ['openlibrary', 'work-OL450063W-editions', OL, 'https://openlibrary.org/works/OL450063W/editions.json?limit=4'],
@@ -27,7 +29,9 @@ const jobs = [
   ['inaturalist', 'taxa-monarch', INAT, 'https://api.inaturalist.org/v1/taxa?q=monarch&per_page=3&is_active=true&locale=en'],
 ];
 
+const only = process.argv[2];
 for (const [dir, name, meta, request] of jobs) {
+  if (only && !name.includes(only)) continue;
   const res = await fetch(request, { headers: { accept: 'application/json', 'user-agent': UA } });
   const response = await res.json();
   mkdirSync(`tests/recorded/${dir}`, { recursive: true });

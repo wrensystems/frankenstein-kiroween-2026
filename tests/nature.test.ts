@@ -89,6 +89,24 @@ describe('nature.find', () => {
     expect(out.artifacts[1]!.provenance.rights.status).toBe('public_domain');
   });
 
+  it('links out when the photo is not https on a declared image host', async () => {
+    const recording = structuredClone(recordings.get('https://api.inaturalist.org/v1/taxa?q=monarch&per_page=3&is_active=true&locale=en'));
+    const urls = [
+      'http://static.inaturalist.org/photos/1/medium.jpg',
+      'https://images.example.net/photos/2/medium.jpg',
+      'https://static.inaturalist.org/photos/3/medium.jpg',
+    ];
+    recording.results.forEach((t: any, i: number) => {
+      t.default_photo.license_code = 'cc-by';
+      t.default_photo.medium_url = urls[i];
+    });
+    const out = await ok({ query: 'monarch', limit: 3 }, (async () => json(recording)) as unknown as typeof fetch);
+    expect(out.content.taxa.map((t: any) => t.photo.shown)).toEqual([false, false, true]);
+    expect(out.artifacts.map((a) => a.kind)).toEqual(['text', 'text', 'image']);
+    expect(JSON.stringify(out.artifacts.slice(0, 2))).not.toMatch(/images\.example|http:\/\/static/);
+    expect(out.artifacts[2]!.provenance.note).toMatch(/directly from the iNaturalist image host/);
+  });
+
   it('when iNaturalist is down, fails with a next step and a link', async () => {
     const out = await call({ query: 'barn owl' }, offline);
     expect(out.ok).toBe(false);

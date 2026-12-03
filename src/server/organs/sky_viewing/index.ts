@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { OrganFailure, type Organ, type OrganContext, type Provenance } from '../../../shared/contracts';
-import { getJson } from '../books/http';
+import { getJson } from '../_http/http';
 import { WhereWhen, altitudeOf, bodyState, isoLocal, localToUtc, moonState, observer, placeLabel, round, skyProvenance, hhmm, type SkyArtifact } from '../sky/lib';
 
 /**
@@ -23,9 +23,9 @@ const HOUR_MS = 3_600_000;
 const DAY_MS = 86_400_000;
 const CACHE_MAX_AGE_MS = 6 * HOUR_MS;
 /**
- * shortcut: Open-Meteo accepts dates from 2026-09-01 style (about 93 days back) to today + 15, and this
- * request ends on the next day, so a night may start at most 14 days ahead (13 leaves a day for time zones).
- * The historical-forecast API would reach further back.
+ * shortcut: the Open-Meteo forecast endpoint accepts dates from about 93 days back to 15 days ahead. This
+ * request spans the night's date and the day after, so the night's date can be at most 14 days ahead;
+ * 13 leaves a day for time zones. Nights older than that would need the historical-forecast API.
  */
 const MAX_DAYS_AHEAD = 13;
 const MAX_DAYS_BACK = 90;
@@ -69,6 +69,8 @@ const Content = z.object({
     /** First and last hourly step the forecast covered for this night. */
     validFrom: z.string().optional(),
     validTo: z.string().optional(),
+    /** Dark hours the forecast had no cloud or visibility value for (all of them when conditions are unknown). */
+    darkHoursWithoutForecast: z.number().int().nonnegative(),
     note: z.string(),
   }),
   rule: z.string(),
@@ -91,10 +93,11 @@ const Forecast = z
   .refine((f) => f.hourly.cloud_cover.length === f.hourly.time.length && f.hourly.visibility.length === f.hourly.time.length, 'hourly arrays differ in length');
 
 /** [unix seconds, cloud cover %, visibility m] */
-type Step = [number, number | null, number | null];
-interface CachedForecast {
-  steps: Step[];
-}
+const Step = z.tuple([z.number(), z.number().nullable(), z.number().nullable()]);
+type Step = z.infer<typeof Step>;
+/** What is stored in the public cache; checked again on read. */
+const CachedForecast = z.object({ steps: z.array(Step) });
+type CachedForecast = z.infer<typeof CachedForecast>;
 
 interface ForecastResult {
   status: 'live' | 'cache' | 'unknown';
@@ -121,20 +124,30 @@ async function forecastFor(ctx: OrganContext, lat: number, lon: number, zone: st
       const f = await getJson(ctx, url, Forecast, 'Open-Meteo');
       const steps: Step[] = f.hourly.time.map((t, i) => [t, f.hourly.cloud_cover[i]!, f.hourly.visibility[i]!]);
       const retrievedAt = ctx.now().toISOString();
-      ctx.publicCache.put(key, { steps } satisfies CachedForecast, `viewing cloud forecast ${date} ${zone}`, {
-        ...openMeteoProvenance(retrievedAt, retrievedAt),
-        execution: 'live',
-      });
+      // A failed cache write must not throw away the live forecast already in hand.
+      try {
+        if (steps.length > 0) {
+          ctx.publicCache.put(key, { steps } satisfies CachedForecast, `viewing cloud forecast ${date} ${zone}`, {
+            ...openMeteoProvenance(retrievedAt, retrievedAt),
+            execution: 'live',
+          });
+        }
+      } catch {
+        // The cache is only a fallback for a later outage.
+      }
       return { status: 'live', steps: toMap(steps), retrievedAt, note: 'Hourly cloud cover and visibility from Open-Meteo, fetched just now.' };
     } catch (err) {
       why = err instanceof OrganFailure ? err.failure.message : (err as Error).message;
     }
   }
-  const cached = ctx.publicCache.get<CachedForecast>(key);
+  // A cache entry that does not parse is a miss, never a crash.
+  const raw = ctx.publicCache.get<unknown>(key);
+  const parsed = raw ? CachedForecast.safeParse(raw.value) : undefined;
+  const cached = raw && parsed?.success ? { storedAt: raw.storedAt, steps: parsed.data.steps } : undefined;
   if (cached && now - Date.parse(cached.storedAt) <= CACHE_MAX_AGE_MS && now >= Date.parse(cached.storedAt)) {
     return {
       status: 'cache',
-      steps: toMap(cached.value.steps),
+      steps: toMap(cached.steps),
       retrievedAt: cached.storedAt,
       note: `Live forecast unavailable (${why}). Showing the copy of this forecast saved ${cached.storedAt}. Cloud can change faster than that.`,
     };
@@ -191,11 +204,18 @@ const viewing: Organ<Args, Content> = {
     const endMs = localToUtc(nextDate, '12:00', args.zone).ms;
 
     const fc = await forecastFor(ctx, lat, lon, args.zone, args.date, nextDate, startMs, endMs);
-    const known = fc.status !== 'unknown';
+    // Sample on the forecast's own hour marks: with timezone=<zone> Open-Meteo stamps the local hour,
+    // which is not a UTC hour mark in zones such as Kolkata (+05:30). Every mark in the night is a
+    // sample, so a mark the forecast left out shows up as a dark hour with no forecast. Without a
+    // forecast the marks follow local noon.
+    const valid = [...fc.steps.keys()].filter((t) => t >= startMs && t < endMs).sort((a, b) => a - b);
+    const phase = (((valid[0] ?? startMs) % HOUR_MS) + HOUR_MS) % HOUR_MS;
+    const firstMark = Math.ceil((startMs - phase) / HOUR_MS) * HOUR_MS + phase;
+    const sampleTimes = Array.from({ length: Math.max(0, Math.ceil((endMs - firstMark) / HOUR_MS)) }, (_, i) => firstMark + i * HOUR_MS);
 
     const hours: Content['hours'] = [];
     const stamps: number[] = [];
-    for (let ms = Math.ceil(startMs / HOUR_MS) * HOUR_MS; ms < endMs; ms += HOUR_MS) {
+    for (const ms of sampleTimes) {
       const sun = altitudeOf('Sun', ms, obs);
       if (sun >= SUN_MAX_ALTITUDE_DEG) continue;
       const step = fc.steps.get(ms);
@@ -211,6 +231,16 @@ const viewing: Organ<Args, Content> = {
       });
       stamps.push(ms);
     }
+
+    // Conditions are known only if the forecast really covers the dark hours: an answer with no
+    // samples for them is as good as no forecast, and must not read as "a bad night".
+    const missing = hours.filter((h) => h.observable === null).length;
+    const known = fc.status !== 'unknown' && (hours.length === 0 ? valid.length > 0 : missing < hours.length);
+    const status = known ? fc.status : 'unknown';
+    const forecastNote =
+      fc.status !== 'unknown' && !known
+        ? `Cloud and visibility are unknown: Open-Meteo answered but had no values for ${hours.length ? `any of the ${hours.length} dark hours` : 'this night'}.`
+        : fc.note;
 
     // Consecutive observable hours make one window.
     const windows: Content['windows'] = [];
@@ -255,9 +285,10 @@ const viewing: Organ<Args, Content> = {
       `Moon: ${moon.name}, ${moon.illuminationPct}% lit; above the horizon in ${moonUpDark} of the ${hours.length} dark hours.`,
     ];
     if (!known) {
-      lines.push(fc.note, 'The calculated sky above does not depend on weather and still holds.');
+      lines.push(forecastNote, 'The calculated sky above does not depend on weather and still holds.');
     } else {
-      lines.push(fc.note, RULE);
+      lines.push(forecastNote, RULE);
+      if (missing > 0) lines.push(`${missing} of ${hours.length} dark hours had no forecast, so no window can include them.`);
       if (windows.length) {
         lines.push(
           'Possible windows: ' +
@@ -278,7 +309,6 @@ const viewing: Organ<Args, Content> = {
     }
     const summary = lines.join(' ');
 
-    const status = fc.status;
     const base = known ? openMeteoProvenance(fc.retrievedAt!, fc.retrievedAt!) : skyProvenance(ctx, startMs);
     const provenance: Provenance = known
       ? {
@@ -288,7 +318,7 @@ const viewing: Organ<Args, Content> = {
           execution: status === 'cache' ? 'cache' : 'live',
           note: status === 'cache' ? fc.note : 'Forecast model run time is not reported by Open-Meteo; asOf is when it was fetched. Sun and Moon are calculated.',
         }
-      : { ...base, note: `${fc.note} Calculated sky only.` };
+      : { ...base, note: `${forecastNote} Calculated sky only.` };
 
     const sun = bodyState('Sun', refMs, obs);
     const moonBody = bodyState('Moon', refMs, obs);
@@ -309,7 +339,6 @@ const viewing: Organ<Args, Content> = {
       provenance,
     };
 
-    const valid = [...fc.steps.keys()].filter((t) => t >= startMs && t < endMs).sort((a, b) => a - b);
     return {
       content: {
         place: label,
@@ -323,7 +352,8 @@ const viewing: Organ<Args, Content> = {
           retrievedAt: fc.retrievedAt,
           validFrom: valid.length ? isoLocal(valid[0]!, args.zone) : undefined,
           validTo: valid.length ? isoLocal(valid[valid.length - 1]!, args.zone) : undefined,
-          note: fc.note,
+          darkHoursWithoutForecast: missing,
+          note: forecastNote,
         },
         rule: RULE,
         dark: darkFrom ? { from: darkFrom, to: darkTo! } : null,
