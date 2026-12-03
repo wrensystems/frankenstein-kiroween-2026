@@ -123,11 +123,45 @@ export function createRecall(store: Store, now: () => Date = () => new Date()): 
         pool.slice(0, Math.min(q.limit, 5)).forEach((c, i) => keep(c, 1 - i * 0.01, { reason: 'text_match', matchedTerms: [], explanation: 'Your words named nothing in particular, so I looked at what is newest or still open among what you let me keep.' }));
       }
 
+      // A corrected claim lives on as its newest replacement: a link to the old claim is a link to the correction.
+      const newest = new Map<string, string>();
+      const resolve = (id: string): string => {
+        const hit = newest.get(id);
+        if (hit) return hit;
+        let cur = id;
+        for (let i = 0; i < 8; i++) {
+          const c = mem.get(cur);
+          if (!c || c.status !== 'superseded') break;
+          const l = mem.links([cur]).find((x) => x.kind === 'supersedes' && x.toClaimId === cur);
+          if (!l) break;
+          cur = l.fromClaimId;
+        }
+        newest.set(id, cur);
+        return cur;
+      };
+      /** Claims this one replaced, directly or through earlier corrections. */
+      const replaced = (id: string): string[] => {
+        const out: string[] = [];
+        for (let frontier = [id]; frontier.length && out.length < 20; ) {
+          frontier = mem.links(frontier).filter((l) => l.kind === 'supersedes' && frontier.includes(l.fromClaimId)).map((l) => l.toClaimId);
+          out.push(...frontier);
+        }
+        return out;
+      };
+      /** Non-correction links touching these claims or what they replaced, with both ends moved to the newest active replacement. */
+      const edgesFor = (ids: string[]) => {
+        const scope = [...new Set([...ids, ...ids.flatMap(replaced)])];
+        return mem
+          .links(scope)
+          .filter((l) => l.kind !== 'supersedes')
+          .map((link) => ({ link, a: resolve(link.fromClaimId), b: resolve(link.toClaimId) }))
+          .filter((e) => e.a !== e.b);
+      };
+
       // 4. One hop of links from what was found.
       const primary = [...found.values()];
-      const hop = mem.links(primary.map((p) => p.claim.id));
-      for (const l of hop) {
-        for (const [selfId, otherId, outgoing] of [[l.fromClaimId, l.toClaimId, true] as const, [l.toClaimId, l.fromClaimId, false] as const]) {
+      for (const e of edgesFor(primary.map((p) => p.claim.id))) {
+        for (const [selfId, otherId, outgoing] of [[e.a, e.b, true] as const, [e.b, e.a, false] as const]) {
           const via = found.get(selfId);
           if (!via || !primary.some((p) => p.claim.id === selfId) || found.has(otherId) || withheld.has(otherId)) continue;
           const other = mem.get(otherId);
@@ -137,8 +171,8 @@ export function createRecall(store: Store, now: () => Date = () => new Date()): 
           keep(other, via.score * 0.5, {
             reason: 'linked',
             matchedTerms: [],
-            via: { claimId: selfId, link: l.kind },
-            explanation: outgoing ? `${v} ${VERB[l.kind]} this.` : `This ${VERB[l.kind]} ${v}.`,
+            via: { claimId: selfId, link: e.link.kind },
+            explanation: outgoing ? `${v} ${VERB[e.link.kind]} this.` : `This ${VERB[e.link.kind]} ${v}.`,
           });
         }
       }
@@ -161,10 +195,12 @@ export function createRecall(store: Store, now: () => Date = () => new Date()): 
 
       // 6. Conflicts: an explicit account beats a model guess or a symbolic reading it disagrees with; two firm accounts are both cited.
       const conflicts: { a: string; b: string }[] = [];
-      for (const l of all) {
-        if (l.kind !== 'contradicts') continue;
-        const a = found.get(l.fromClaimId);
-        const b = found.get(l.toClaimId);
+      const seen = new Set<string>();
+      for (const e of edgesFor([...found.keys()])) {
+        if (e.link.kind !== 'contradicts' || seen.has([e.a, e.b].sort().join())) continue;
+        seen.add([e.a, e.b].sort().join());
+        const a = found.get(e.a);
+        const b = found.get(e.b);
         if (!a || !b) continue;
         const firm = (c: ClaimRecord) => c.observationClass !== 'model_inference' && c.observationClass !== 'symbolic';
         if (firm(a.claim) && !firm(b.claim)) (found.delete(b.claim.id), withheld.set(b.claim.id, 'superseded'));
@@ -183,10 +219,23 @@ export function createRecall(store: Store, now: () => Date = () => new Date()): 
         else out.push(c);
       }
       const ids = new Set(out.map((c) => c.claim.id));
-      const links = mem.links([...ids]);
+      // A link goes out only when both ends are in the result (its endpoints are the newest replacements).
+      // The person's own view (not a provider call) also keeps the "corrects" link to what a correction replaced.
+      const kept = new Map<string, ClaimLink>();
+      for (const e of edgesFor([...ids])) if (ids.has(e.a) && ids.has(e.b)) kept.set(`${e.a}|${e.b}|${e.link.kind}`, { ...e.link, fromClaimId: e.a, toClaimId: e.b });
+      if (!q.forProvider) for (const l of mem.links([...ids])) if (l.kind === 'supersedes' && ids.has(l.fromClaimId)) kept.set(l.id, l);
+      const links = [...kept.values()];
+      // For a provider, a pointer to a claim the provider may not see is dropped too.
+      const viaUsable = (id: string) => {
+        if (ids.has(id)) return true;
+        const o = mem.get(id);
+        return !!o && !o.excludedFromModel && o.consentFutureUse;
+      };
       const claims: RetrievedClaim[] = out.map((c) => {
         const note = c.why.explanation ? `${c.why.explanation} ` : '';
-        return { claim: c.claim, why: { ...c.why, explanation: `${note}${knownAs(c.claim)}` }, links: links.filter((l) => l.fromClaimId === c.claim.id || l.toClaimId === c.claim.id), rank: Math.round(c.score * 1000) / 1000 };
+        const { via, ...rest } = c.why;
+        const why = { ...rest, ...(via && (!q.forProvider || viaUsable(via.claimId)) ? { via } : {}), explanation: `${note}${knownAs(c.claim)}` };
+        return { claim: c.claim, why, links: links.filter((l) => l.fromClaimId === c.claim.id || l.toClaimId === c.claim.id), rank: Math.round(c.score * 1000) / 1000 };
       });
 
       return RetrievalResult.parse({
