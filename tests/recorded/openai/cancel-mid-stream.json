@@ -1,0 +1,16 @@
+{
+  "source": "OpenAI Responses streaming events: https://developers.openai.com/api/docs/guides/streaming-responses, event types from the pinned SDK openai 7.69.0 (ResponseStreamEvent)",
+  "retrievedAt": "2026-12-03",
+  "status": 200,
+  "transport": "openai 7.69.0 client.responses.create({ stream: true })",
+  "model": "gpt-6.2-sol",
+  "rights": "Fictional content written for this test; event shapes from the public API reference.",
+  "illustrative": "Built from the documented event shapes; no live call was made (no key yet). The stream stops after these deltas and waits, so the test can cancel it; no response.completed arrives, so no usage is reported.",
+  "calls": [
+    [
+      { "type": "response.created", "sequence_number": 0, "response": { "id": "resp_ill_c", "status": "in_progress" } },
+      { "type": "response.output_text.delta", "sequence_number": 1, "item_id": "msg_ill_c", "output_index": 0, "content_index": 0, "delta": "The lantern in that window " },
+      { "type": "response.output_text.delta", "sequence_number": 2, "item_id": "msg_ill_c", "output_index": 0, "content_index": 0, "delta": "is half " }
+    ]
+  ]
+}

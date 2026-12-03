@@ -2,6 +2,7 @@ import {
   ApiPaths,
   EncounterHistory,
   ExhibitList,
+  ProviderBudget,
   ResetResponse,
   SessionInfo,
   StoredArtifact,
@@ -58,6 +59,17 @@ export async function* sendTurn(turn: TurnRequest, signal?: AbortSignal): AsyncG
     if (done) break;
   }
 }
+
+/**
+ * Stop a running turn. The server aborts the model call and any lookup, drops the
+ * unfinished message (discard streamed `text.delta`s not followed by `text`) and
+ * ends the stream with `turn.cancelled`. Also abort the stream's own signal.
+ */
+export const cancelTurn = (turnId: string) =>
+  call(ApiPaths.cancelTurn.replace(':turnId', encodeURIComponent(turnId)), (v) => ({ turnId: String((v as { turnId?: unknown }).turnId) }), { method: 'POST' });
+
+/** What is left of the shared provider budget (maxUsd - reservedUsd - spentUsd). */
+export const fetchInferenceBudget = () => call(ApiPaths.inferenceBudget, ProviderBudget.parse);
 
 /**
  * The single required string argument of a tool's input schema, if it has
