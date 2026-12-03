@@ -27,7 +27,8 @@ export interface Frame {
   first: [Opt, Opt, Opt];
   /** Three options; the step offers the two the player has not just echoed (see index.ts). */
   second: [Opt, Opt, Opt];
-  last: [Opt, Opt];
+  /** Three options; the last step offers two of them, chosen by the first choice (see index.ts). */
+  last: [Opt, Opt, Opt];
   /** The question the story leaves open, whatever was chosen. */
   open: string;
 }
@@ -66,6 +67,7 @@ export const FRAMES: Frame[] = [
     last: [
       { value: 'wonder', label: 'Say there were always two stories, and keep both', outcome: 'The old story and the new one are filed side by side, and children ask which they like better.', end: 'Two Stories, Kept' },
       { value: 'mercy', label: 'Say the old story stays for the people it holds up', outcome: 'The page goes into the archive with a note, and the festival goes on as before, a little more quietly.', end: 'The Gentle Archive' },
+      { value: 'justice', label: 'Say the town should hear who was left out, and set it right', outcome: 'A small fund is begun for the families the old story forgot, and the gathering ends with their names read aloud.', end: 'The Names Read Aloud' },
     ],
     open: 'What a town owes its own history, and what history owes the town, stays open.',
   },
@@ -88,6 +90,7 @@ export const FRAMES: Frame[] = [
     last: [
       { value: 'justice', label: 'Share the sale price with the master\'s family', outcome: 'The money goes where the name came from. The studio has less, and fewer ghosts.', end: 'A Fair Division' },
       { value: 'freedom', label: 'Give {s} to a public gallery with the whole story attached', outcome: 'It hangs where anyone can see it, with a card that names every hand that touched it.', end: 'The Open Wall' },
+      { value: 'caution', label: 'Keep {s} in the studio, unsold, until its story is settled', outcome: 'It leans against the wall under a cloth. Visitors ask to see it, and you say: not yet.', end: 'Under a Cloth' },
     ],
     open: 'Who a work belongs to, when more than one person made it, stays open.',
   },
@@ -110,6 +113,7 @@ export const FRAMES: Frame[] = [
     last: [
       { value: 'freedom', label: 'Let the whole room decide how to use the last of it', outcome: 'It takes a little time, and nobody leaves feeling ignored.', end: 'The Room Decides' },
       { value: 'loyalty', label: 'Give it to {who}, who has helped you all night', outcome: '{who} holds it up and, to your surprise, carries it to someone else.', end: 'Passed Along' },
+      { value: 'truth', label: 'Put the lamp out and tell the room how little oil was ever left', outcome: 'In the grey light the room learns how close it was. People are quiet, then oddly relieved.', end: 'The Plain Count' },
     ],
     open: 'Whether fairness means the same share or the same care stays open.',
   },
@@ -132,6 +136,7 @@ export const FRAMES: Frame[] = [
     last: [
       { value: 'caution', label: 'Hand over the key and walk away', outcome: 'The key changes hands. You sleep well, and sometimes wake up wondering.', end: 'The Closed Door' },
       { value: 'freedom', label: 'Keep the key, and promise to open the door only when asked', outcome: 'You become a keeper rather than an owner, which turns out to be a different job.', end: 'The Keeper' },
+      { value: 'mercy', label: 'Give the key to the person the room belonged to', outcome: 'They turn it over in their hand for a long time, then ask you to stay while they open it.', end: 'The Returned Key' },
     ],
     open: 'What a person may keep private, even from a curious friend, stays open.',
   },
@@ -154,6 +159,7 @@ export const FRAMES: Frame[] = [
     last: [
       { value: 'wonder', label: 'Mend the bridge so well that people stop to look at it', outcome: 'The new stonework catches the evening light, and travellers linger on the span.', end: 'A Bridge Worth Stopping For' },
       { value: 'truth', label: 'Publish the accounts so everyone can see where each coin went', outcome: 'The sheet is pinned beside the gate. It is dull, exact and, to your surprise, popular.', end: 'The Open Books' },
+      { value: 'loyalty', label: 'Spend it on the road beyond, for the people who were turned back', outcome: 'Carts begin to move again past the ford, and {who} is the first to cross.', end: 'The Road Beyond' },
     ],
     open: 'Whether a shared crossing should be paid for by the crossing or by the crowd stays open.',
   },

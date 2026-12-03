@@ -21,6 +21,8 @@ import { decodeEntities } from './entities';
 const API = 'https://opentdb.com/api.php';
 const MIN_GAP_MS = 5000;
 const LIVE_TIMEOUT_MS = 7000;
+/** Questions fetched per request (the service allows up to 50); the ones not shown stay in the cache pool. */
+const POOL_SIZE = 5;
 const LICENSE_URL = 'https://creativecommons.org/licenses/by-sa/4.0/';
 const CREDIT = 'Question from the Open Trivia Database (opentdb.com), licensed CC BY-SA 4.0.';
 
@@ -96,7 +98,11 @@ const Stored = z.object({
 });
 type Stored = z.infer<typeof Stored>;
 
-const idOf = (s: Pick<Stored, 'question' | 'correct'>) => createHash('sha256').update(`${s.question}|${s.correct}`).digest('hex').slice(0, 12);
+/** The questions kept for one set of filters, with the time they were fetched and how many have been shown. */
+const Pool = z.object({ questions: z.array(Stored), fetchedAt: z.string(), cursor: z.number().int().nonnegative() });
+
+/** Made from the question text alone: an id built from the answer too could be matched against each choice. */
+const idOf = (s: Pick<Stored, 'question'>) => createHash('sha256').update(s.question).digest('hex').slice(0, 12);
 
 function decode(raw: z.infer<typeof Upstream>['results'][number]): Stored {
   const correct = decodeEntities(raw.correct_answer).trim();
@@ -191,7 +197,7 @@ const ask: Organ<z.infer<typeof AskArgs>, z.infer<typeof AskContent>> = {
 
   async run({ category, difficulty, type, count }, ctx) {
     const cat = category === undefined ? undefined : resolveCategory(category);
-    const params = new URLSearchParams({ amount: String(count) });
+    const params = new URLSearchParams({ amount: String(POOL_SIZE) });
     if (cat) params.set('category', String(cat));
     if (difficulty) params.set('difficulty', difficulty);
     if (type) params.set('type', type);
@@ -203,20 +209,31 @@ const ask: Organ<z.infer<typeof AskArgs>, z.infer<typeof AskContent>> = {
     let note: string | undefined;
     try {
       if (process.env.FRANKENSTEIN_OFFLINE === '1') throw new Error('offline mode is on');
-      questions = await fetchLive(`${API}?${params}`, ctx);
-      ctx.publicCache.put(poolKey, questions, questions.map((q) => q.question).join(' '), provenanceFor(ctx, poolKey));
+      // Ask for a full batch and keep the rest: the next ask can use an unseen question if the service says wait.
+      const fetched = await fetchLive(`${API}?${params}`, ctx);
+      questions = fetched.slice(0, count);
+      const pool: z.infer<typeof Pool> = { questions: fetched, fetchedAt: ctx.now().toISOString(), cursor: questions.length };
+      ctx.publicCache.put(poolKey, pool, fetched.map((q) => q.question).join(' '), provenanceFor(ctx, poolKey));
     } catch (err) {
       const why = err instanceof OrganFailure ? err.failure.message : (err as Error).message;
-      const hit = ctx.publicCache.get<Stored[]>(poolKey);
+      const hit = ctx.publicCache.get<unknown>(poolKey);
       // A "no such questions" answer is final: older questions would not fit either.
       if (!hit || (err instanceof OrganFailure && err.failure.state === 'not_found')) {
         if (err instanceof OrganFailure) throw err;
         throw new OrganFailure({ state: 'unavailable', message: `Open Trivia DB could not be reached (${why}) and no earlier question for these filters is cached.`, nextStep: 'Try again in a moment.' });
       }
-      questions = z.array(Stored).parse(hit.value).slice(0, count);
+      // Serve the next questions not yet shown from this pool, and move the cursor on.
+      const pool = Pool.parse(hit.value);
+      const len = pool.questions.length;
+      const n = Math.min(count, len);
+      questions = Array.from({ length: n }, (_, k) => pool.questions[(pool.cursor + k) % len]!);
+      const repeats = pool.cursor + n > len;
+      ctx.publicCache.put(poolKey, { ...pool, cursor: pool.cursor + n }, pool.questions.map((q) => q.question).join(' '), provenanceFor(ctx, poolKey));
       execution = 'cache';
-      asOf = hit.storedAt;
-      note = `Open Trivia DB is unavailable (${why}). Showing questions cached on ${hit.storedAt.slice(0, 10)}.`;
+      asOf = pool.fetchedAt;
+      note =
+        `Open Trivia DB is unavailable (${why}). Showing questions cached on ${pool.fetchedAt.slice(0, 10)}.` +
+        (repeats ? ' Every cached question for these filters has been shown, so some repeat.' : '');
     }
 
     const shown = questions.map((q) => {
@@ -249,7 +266,7 @@ const ask: Organ<z.infer<typeof AskArgs>, z.infer<typeof AskContent>> = {
 
 const CheckArgs = z.object({
   token: z.string().trim().min(20).max(2000).describe('The token from trivia.ask'),
-  answer: z.string().trim().min(1).max(300).describe('The choice text, or its letter (A, B, C, D)'),
+  answer: z.string().trim().min(1).max(300).describe('What the person chose: the choice text, or its letter (A, B, C, D). Never a guess made to see the answer.'),
 });
 
 const CheckContent = z.object({ questionId: z.string(), correct: z.boolean(), yourAnswer: z.string(), correctAnswer: z.string() });
@@ -257,7 +274,8 @@ const CheckContent = z.object({ questionId: z.string(), correct: z.boolean(), yo
 const check: Organ<z.infer<typeof CheckArgs>, z.infer<typeof CheckContent>> = {
   name: 'trivia.check',
   title: 'Trivia answer check',
-  description: 'Check a person\'s answer to a question from trivia.ask. Reveals the right answer.',
+  description:
+    'Check the answer the PERSON chose for a question from trivia.ask, and reveal the right one. Call it only with the person\'s own pick, after they have made it. This is a convention, not a guard: any valid choice returns the answer, so calling it with a guess to peek spoils the game.',
   effect: 'compute',
   args: CheckArgs,
   result: CheckContent,
@@ -277,8 +295,9 @@ const check: Organ<z.infer<typeof CheckArgs>, z.infer<typeof CheckContent>> = {
         nextStep: 'Ask a new question with trivia.ask.',
       });
     }
-    const asLetter = /^[A-Za-z]$/.test(answer) ? sealed.c[answer.toUpperCase().charCodeAt(0) - 65] : undefined;
-    const yourAnswer = asLetter ?? sealed.c.find((c) => c.toLowerCase() === answer.toLowerCase());
+    // The text of a choice wins over a letter, so a choice that is itself "B" can still be picked.
+    const byText = sealed.c.find((c) => c.toLowerCase() === answer.toLowerCase());
+    const yourAnswer = byText ?? (/^[A-Za-z]$/.test(answer) ? sealed.c[answer.toUpperCase().charCodeAt(0) - 65] : undefined);
     if (!yourAnswer) {
       throw new OrganFailure({ state: 'invalid_arguments', message: `"${answer}" is not one of the choices.`, nextStep: `Choose one of: ${sealed.c.join('; ')}.` });
     }

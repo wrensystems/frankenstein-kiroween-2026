@@ -21,8 +21,10 @@ export function decodeEntities(text: string): string {
   return text.replace(/&(#x[0-9a-f]+|#[0-9]+|[a-z][a-z0-9]*);/gi, (whole, body: string) => {
     if (body[0] === '#') {
       const code = body[1]!.toLowerCase() === 'x' ? parseInt(body.slice(2), 16) : parseInt(body.slice(1), 10);
-      return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : whole;
+      // Not NUL, not a lone surrogate half, not past the last code point.
+      return code > 0 && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff) ? String.fromCodePoint(code) : whole;
     }
-    return NAMED[body] ?? whole;
+    // Own keys only: "&constructor;" must stay text, not become Object's function.
+    return Object.hasOwn(NAMED, body) ? NAMED[body]! : whole;
   });
 }

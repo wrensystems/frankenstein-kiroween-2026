@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { execute } from '../src/server/executor';
@@ -50,7 +51,7 @@ describe('trivia.ask', () => {
     const s = setup('art-medium');
     const r = await ok(s.call('trivia.ask', { category: 'art', difficulty: 'medium', type: 'multiple', count: 3 }));
     const url = new URL(s.asked[0]!);
-    expect(Object.fromEntries(url.searchParams)).toEqual({ amount: '3', category: '25', difficulty: 'medium', type: 'multiple' });
+    expect(Object.fromEntries(url.searchParams)).toEqual({ amount: '5', category: '25', difficulty: 'medium', type: 'multiple' });
     const qs = (r.content as { questions: Q[] }).questions;
     expect(qs).toHaveLength(3);
     expect(qs[0]!.question).toContain("Mondrian's"); // &#039; in the recording
@@ -98,13 +99,51 @@ describe('trivia.ask', () => {
 
   it('serves the last dated questions for the same filters when the service limits the call, labelled cache', async () => {
     const store = openStore(':memory:');
-    await ok(setup('art-medium', store).call('trivia.ask', { category: 'art', difficulty: 'medium', type: 'multiple', count: 3 }));
+    const args = { category: 'art', difficulty: 'medium', type: 'multiple' };
+    const live = await ok(setup('art-medium', store).call('trivia.ask', { ...args, count: 1 }));
     clock += 60_000;
-    const r = await ok(setup('rate-limited', store).call('trivia.ask', { category: 'art', difficulty: 'medium', type: 'multiple', count: 2 }));
+    const r = await ok(setup('rate-limited', store).call('trivia.ask', { ...args, count: 1 }));
     expect(r.provenance.execution).toBe('cache');
-    expect(r.provenance.asOf).toMatch(/^\d{4}-\d{2}-\d{2}T/); // when the earlier answer was stored
+    expect(r.provenance.asOf).toBe(live.provenance.retrievedAt); // the day the questions were fetched, not the day they were reshown
     expect(r.provenance.note).toMatch(/Open Trivia DB is unavailable.*cached on \d{4}-\d{2}-\d{2}/);
-    expect((r.content as { questions: Q[] }).questions).toHaveLength(2);
+    expect(r.provenance.note).not.toMatch(/repeat/);
+    // "Another one" gets the next unseen question from the batch, not the same one again.
+    const first = (live.content as { questions: Q[] }).questions[0]!;
+    const second = (r.content as { questions: Q[] }).questions[0]!;
+    expect(second.id).not.toBe(first.id);
+  });
+
+  it('walks the whole cached batch, then says it is repeating', async () => {
+    const store = openStore(':memory:');
+    const args = { category: 'art', difficulty: 'medium', type: 'multiple', count: 1 };
+    const ids = [((await ok(setup('art-medium', store).call('trivia.ask', args))).content as { questions: Q[] }).questions[0]!.id];
+    const notes: (string | undefined)[] = [];
+    for (let i = 0; i < 3; i++) {
+      clock += 60_000;
+      const r = await ok(setup('rate-limited', store).call('trivia.ask', args));
+      ids.push((r.content as { questions: Q[] }).questions[0]!.id);
+      notes.push(r.provenance.note);
+    }
+    expect(ids.slice(0, 3)).toEqual([...new Set(ids.slice(0, 3))]); // three different questions in the batch of three
+    expect(ids[3]).toBe(ids[0]); // then it starts over
+    expect(notes[0]).not.toMatch(/repeat/);
+    expect(notes[2]).toMatch(/some repeat/);
+  });
+
+  it('gives an id that cannot be matched against the choices to find the answer', async () => {
+    const s = setup('art-medium');
+    const r = await ok(s.call('trivia.ask', { category: 'art', count: 3 }));
+    for (const q of (r.content as { questions: Q[] }).questions) {
+      for (const choice of q.choices) {
+        for (const text of [`${q.question}|${choice}`, `${choice}|${q.question}`, `${q.question}${choice}`, choice]) {
+          for (const algo of ['sha256', 'sha1', 'md5']) {
+            expect(createHash(algo).update(text).digest('hex').slice(0, q.id.length)).not.toBe(q.id);
+          }
+        }
+      }
+    }
+    // The artifact id is built from the same id, so it does not give the answer away either.
+    expect(r.artifacts.map((a) => a.id)).toEqual((r.content as { questions: Q[] }).questions.map((q) => `trivia-${q.id}`));
   });
 
   it('keeps to one request per five seconds by itself', async () => {
@@ -149,6 +188,12 @@ describe('trivia.check', () => {
     expect((await ok(s.call('trivia.check', { token: q.token, answer: letter }))).content).toMatchObject({ correct: true });
   });
 
+  it('says in its description that it is a convention, and asks for the person\'s own pick', async () => {
+    const d = (await discoverOrgans().describe()).find((x) => x.name === 'trivia.check')!;
+    expect(d.description).toMatch(/convention, not a guard/);
+    expect(d.description).toMatch(/PERSON/);
+  });
+
   it('asks for a new question when the token is not ours, and rejects a non-choice', async () => {
     const { s, q } = await asked();
     const forged = await s.call('trivia.check', { token: `${q.token.slice(0, -4)}AAAA`, answer: 'A' });
@@ -164,6 +209,11 @@ describe('entities and categories', () => {
       'Mondrian\'s "Boogie" & café Über \'x\' … \u201cq\u201d ÿ &bogus; &#0;',
     );
     expect(decodeEntities('&amp;lt;')).toBe('&lt;');
+  });
+
+  it('does not turn inherited object names into text, and refuses lone surrogates', () => {
+    expect(decodeEntities('&constructor; &toString; &__proto__; &hasOwnProperty;')).toBe('&constructor; &toString; &__proto__; &hasOwnProperty;');
+    expect(decodeEntities('a&#xD800;b &#55357; &#x1F600;')).toBe('a&#xD800;b &#55357; 😀');
   });
 
   it('resolves a category by number, name, short name or a unique piece', () => {

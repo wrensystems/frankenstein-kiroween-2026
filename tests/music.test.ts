@@ -86,6 +86,15 @@ describe('music.find', { timeout: 20_000 }, () => {
     expect(items(cached.result)[0]!.artist).toBe('Erik Satie');
   });
 
+  it('refuses a reply whose ids are not MBIDs, so a link is never built from arbitrary text', async () => {
+    const s = setup();
+    const real = recorded.artist.response as { artists: { id: string }[] };
+    const bad = { ...real, artists: [{ ...real.artists[0]!, id: '../../evil?x=1' }] };
+    const deps = { ...s.deps, fetch: (async () => new Response(JSON.stringify(bad), { status: 200 })) as typeof globalThis.fetch };
+    const out = await execute(deps, { capability: 'music.find', args: { query: 'Nina Simone', type: 'artist' } }, host(NOW));
+    expect(out).toMatchObject({ ok: false, failure: { state: 'invalid_result' } });
+  });
+
   it('reports a failed lookup honestly when nothing is cached', async () => {
     const out = await setup(500).call({ query: 'anything' });
     expect(out).toMatchObject({ ok: false, failure: { state: 'unavailable' } });
@@ -109,12 +118,11 @@ describe('request spacing', () => {
     expect(slept).toEqual([1000, 600]);
   });
 
-  it('spaces real calls by a second', async () => {
+  it('puts the organ\'s own calls through that queue (two calls, one gap of a second)', async () => {
     const s = setup();
+    await s.call({ query: 'Nina Simone', type: 'artist' }); // may wait for an earlier test's call
     const t0 = Date.now();
     await s.call({ query: 'Nina Simone', type: 'artist' });
-    await s.call({ query: 'Nina Simone', type: 'artist' });
-    await s.call({ query: 'Nina Simone', type: 'artist' });
-    expect(Date.now() - t0).toBeGreaterThanOrEqual(1900);
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(900);
   }, 15_000);
 });

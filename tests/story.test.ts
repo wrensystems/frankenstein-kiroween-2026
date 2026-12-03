@@ -74,7 +74,34 @@ describe('story.dilemma', () => {
     expect(ends).toHaveLength(12);
     expect(ends.every((e) => e.path.length === 3 && e.r.stepId === 'ending' && e.r.ending && e.r.choices.length === 0)).toBe(true);
     expect(new Set(ends.map((e) => e.r.text)).size).toBe(12);
-    expect(new Set(ends.map((e) => e.r.ending!.title)).size).toBeGreaterThanOrEqual(2);
+    expect(new Set(ends.map((e) => e.r.ending!.title)).size).toBe(3);
+  });
+
+  it('lets the first choice decide which closing choices come at step 3', async () => {
+    const start = c(await step('lantern study'));
+    const closing = await Promise.all(
+      start.choices.map(async (first) => {
+        const middle = c(await step('lantern study', first.path));
+        // Both middle choices lead to the same pair of closing choices: it is the first choice that decides.
+        const pairs = await Promise.all(middle.choices.map(async (m) => c(await step('lantern study', m.path)).choices.map((x) => x.label).join('|')));
+        expect(new Set(pairs).size).toBe(1);
+        return pairs[0];
+      }),
+    );
+    expect(new Set(closing).size).toBe(3);
+  });
+
+  it('makes the second choice change the text that follows it', async () => {
+    const middle = c(await step('lantern study', [0]));
+    const texts = await Promise.all(middle.choices.map(async (m) => c(await step('lantern study', m.path)).text));
+    expect(new Set(texts).size).toBe(2);
+  });
+
+  it('treats only an owner seed as personal and gives the seed back for the next call', async () => {
+    expect((await step('x', [], { seedOrigin: 'owner' })).provenance.sensitivity).toBe('personal');
+    expect((await step('x', [], { seedOrigin: 'fictional' })).provenance.sensitivity).toBe('public');
+    expect((await step('x', [], { seedOrigin: 'public' })).provenance.sensitivity).toBe('public');
+    expect((await step('  The blue door ')).content).toMatchObject({ seed: 'The blue door' });
   });
 
   it('works for every frame: all paths end, and every ending says what it is', async () => {

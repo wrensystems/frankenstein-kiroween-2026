@@ -37,6 +37,8 @@ const Choice = z.object({
 const Content = z.object({
   fiction: z.literal(true),
   notice: z.string(),
+  /** The seed as given, so a renderer can send it back with a choice's path. */
+  seed: z.string(),
   fingerprint: z.string(),
   title: z.string(),
   stepId: z.string(),
@@ -71,14 +73,17 @@ function setup(seed: string) {
 type Slots = ReturnType<typeof setup>['slots'];
 const fill = (t: string, s: Slots) => t.replace(/\{(s|who|place)\}/g, (_, k: keyof Slots) => s[k]);
 
-/** The options offered at a step. Step 2 leaves out the one option the first choice points away from, so the first choice changes what comes next. */
+/**
+ * The options offered at a step. The first choice decides which two of the three
+ * middle options come at step 2 (the other two are never offered after it), and
+ * which two of the three closing options come at step 3. The second choice shapes
+ * the story text and the look back, not the options.
+ */
 function offered(frame: Frame, path: number[]): Opt[] {
   if (path.length === 0) return frame.first;
-  if (path.length === 1) {
-    const i = path[0]!;
-    return [frame.second[(i + 1) % 3]!, frame.second[(i + 2) % 3]!];
-  }
-  return frame.last;
+  const i = path[0]!;
+  if (path.length === 1) return [frame.second[(i + 1) % 3]!, frame.second[(i + 2) % 3]!];
+  return [frame.last[i]!, frame.last[(i + 1) % 3]!];
 }
 
 /** The options a path has taken, in order. Throws OrganFailure when a number is not offered. */
@@ -157,14 +162,15 @@ const story: Organ<z.infer<typeof Args>, z.infer<typeof Content>> = {
       retrievedAt: at,
       asOf: at,
       rights: { status: 'original' as const, credit: 'Original story text written for Frankenstein. No third-party text.' },
-      sensitivity: seedOrigin === 'public' ? ('public' as const) : ('personal' as const),
+      // Only the owner's own words are personal; a fictional or public seed is not.
+      sensitivity: seedOrigin === 'owner' ? ('personal' as const) : ('public' as const),
       dataOrigin: seedOrigin,
       execution: 'local' as const,
       note: 'Generated locally from the seed and the choices made. A story, and every choice in it a game choice.',
     };
     const stepId = done ? 'ending' : `step-${path.length + 1}`;
     return {
-      content: { fiction: true as const, notice: NOTICE, fingerprint, title, stepId, stepNumber: Math.min(path.length + 1, STEPS), totalSteps: STEPS, path, text, choices, ending },
+      content: { fiction: true as const, notice: NOTICE, seed, fingerprint, title, stepId, stepNumber: Math.min(path.length + 1, STEPS), totalSteps: STEPS, path, text, choices, ending },
       artifacts: [
         {
           id: `story-${fingerprint}-${path.join('') || 'start'}`,

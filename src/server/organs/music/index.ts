@@ -35,18 +35,18 @@ const throttle = createThrottle(MIN_GAP_MS);
 
 // --- upstream shapes (only the fields this organ reads) ------------------------
 
-const Credit = z.array(z.object({ name: z.string(), joinphrase: z.string().optional(), artist: z.object({ id: z.string(), name: z.string(), disambiguation: z.string().optional() }) }));
-const ReleaseRef = z.object({ id: z.string(), title: z.string(), date: z.string().optional(), country: z.string().optional(), status: z.string().optional() });
+const Credit = z.array(z.object({ name: z.string(), joinphrase: z.string().optional(), artist: z.object({ id: z.guid(), name: z.string(), disambiguation: z.string().optional() }) }));
+const ReleaseRef = z.object({ id: z.guid(), title: z.string(), date: z.string().optional(), country: z.string().optional(), status: z.string().optional() });
 const Upstream = z.object({
   count: z.number().int().nonnegative(),
   recordings: z
-    .array(z.object({ id: z.string(), score: z.number().optional(), title: z.string(), length: z.number().nullish(), 'first-release-date': z.string().optional(), disambiguation: z.string().optional(), 'artist-credit': Credit.optional(), releases: z.array(ReleaseRef).optional() }))
+    .array(z.object({ id: z.guid(), score: z.number().optional(), title: z.string(), length: z.number().nullish(), 'first-release-date': z.string().optional(), disambiguation: z.string().optional(), 'artist-credit': Credit.optional(), releases: z.array(ReleaseRef).optional() }))
     .optional(),
   releases: z
-    .array(z.object({ id: z.string(), score: z.number().optional(), title: z.string(), date: z.string().optional(), country: z.string().optional(), status: z.string().optional(), barcode: z.string().optional(), 'track-count': z.number().optional(), 'artist-credit': Credit.optional() }))
+    .array(z.object({ id: z.guid(), score: z.number().optional(), title: z.string(), date: z.string().optional(), country: z.string().optional(), status: z.string().optional(), barcode: z.string().optional(), 'track-count': z.number().optional(), 'artist-credit': Credit.optional() }))
     .optional(),
   artists: z
-    .array(z.object({ id: z.string(), score: z.number().optional(), name: z.string(), 'sort-name': z.string().optional(), type: z.string().optional(), country: z.string().optional(), disambiguation: z.string().optional(), 'life-span': z.object({ begin: z.string().nullish(), end: z.string().nullish(), ended: z.boolean().nullish() }).optional() }))
+    .array(z.object({ id: z.guid(), score: z.number().optional(), name: z.string(), 'sort-name': z.string().optional(), type: z.string().optional(), country: z.string().optional(), disambiguation: z.string().optional(), 'life-span': z.object({ begin: z.string().nullish(), end: z.string().nullish(), ended: z.boolean().nullish() }).optional() }))
     .optional(),
 });
 
@@ -55,13 +55,13 @@ type Type = z.infer<typeof Type>;
 
 const Hit = z.object({
   type: Type,
-  mbid: z.string(),
+  mbid: z.guid(),
   title: z.string(),
   /** Credited artists, as MusicBrainz joins them. */
   artist: z.string().optional(),
-  artistMbids: z.array(z.string()).default([]),
+  artistMbids: z.array(z.guid()).default([]),
   details: z.array(z.string()).default([]),
-  releases: z.array(z.object({ mbid: z.string(), title: z.string(), date: z.string().optional(), url: z.url() })).default([]),
+  releases: z.array(z.object({ mbid: z.guid(), title: z.string(), date: z.string().optional(), url: z.url() })).default([]),
   /** Search score, 0 to 100, as MusicBrainz gives it. */
   score: z.number().optional(),
   url: z.url(),
