@@ -1,0 +1,94 @@
+/* Structural layout only. Colours, type and the creature belong to src/client/theme/
+   (identity specialist), which can override these custom properties. */
+:root {
+  --fk-ink: #1d1b18;
+  --fk-paper: #f4efe4;
+  --fk-accent: #a8582e;
+  --fk-muted: #5f5a52;
+  color: var(--fk-ink);
+  background: var(--fk-paper);
+  font-family: system-ui, sans-serif;
+  line-height: 1.45;
+}
+
+body {
+  margin: 0;
+}
+
+.encounter {
+  max-width: 64rem;
+  margin: 0 auto;
+  padding: 1rem;
+  display: grid;
+  gap: 1rem;
+}
+
+.badge {
+  display: inline-block;
+  padding: 0 0.4em;
+  border: 1px solid currentColor;
+  border-radius: 0.25em;
+  font-size: 0.85em;
+}
+
+.transcript {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: grid;
+  gap: 0.75rem;
+}
+
+.entry-person p {
+  font-weight: 600;
+}
+
+.entry-status p {
+  color: var(--fk-muted);
+}
+
+.artifact {
+  margin: 0;
+}
+
+.artifact-image img {
+  width: 100%;
+  max-width: 843px;
+  height: auto;
+  display: block;
+}
+
+.provenance {
+  font-size: 0.9em;
+  color: var(--fk-muted);
+}
+
+.provenance p {
+  margin: 0.2em 0;
+}
+
+.composer {
+  display: grid;
+  gap: 0.5rem;
+}
+
+.composer textarea {
+  font: inherit;
+  padding: 0.5rem;
+}
+
+.controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+button {
+  font: inherit;
+  padding: 0.4rem 0.8rem;
+}
+
+:focus-visible {
+  outline: 3px solid var(--fk-accent);
+  outline-offset: 2px;
+}
