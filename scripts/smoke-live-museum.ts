@@ -26,6 +26,7 @@ const result = await museum.run(
     now: () => new Date(),
     fetch: recordingFetch,
     cache: store.organCache('museum.find'),
+    effects: store.effects('smoke'),
   },
 );
 

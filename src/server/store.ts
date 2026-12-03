@@ -8,6 +8,10 @@ import {
   HabitatSummary,
   StoredArtifact,
   TurnRecord,
+  EFFECT_TRANSITIONS,
+  EffectClaim,
+  EffectRecord,
+  type EffectLedger,
   type ExhibitPayload,
   type ExhibitSaveRequest,
   type CacheEntry,
@@ -310,6 +314,63 @@ export class Store {
     return { stored };
   }
 
+  // --- effects ledger --------------------------------------------------------
+
+  /** Ledger bound to one habitat. Claims are atomic via UNIQUE(habitat_id, effect_key). */
+  effects(habitatId: string): EffectLedger {
+    const db = this.db;
+    const iso = () => this.iso();
+    const get = (key: string) => {
+      const r = db.prepare(`SELECT * FROM effects WHERE habitat_id = ? AND effect_key = ?`).get(habitatId, key) as EffectRow | undefined;
+      return r ? rowToEffect(r) : undefined;
+    };
+    return {
+      claim(input) {
+        const c = EffectClaim.parse(input);
+        const at = iso();
+        const inserted = db
+          .prepare(
+            `INSERT INTO effects (id, habitat_id, effect_key, capability, destination, payload_fingerprint, status, turn_id, job_id, claimed_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, 'claimed', ?, ?, ?, ?) ON CONFLICT(habitat_id, effect_key) DO NOTHING`,
+          )
+          .run(`eff_${randomUUID()}`, habitatId, c.effectKey, c.capability, c.destination, c.payloadFingerprint, c.turnId ?? null, c.jobId ?? null, at, at).changes;
+        const effect = get(c.effectKey)!;
+        if (inserted === 1) return { claimed: true, effect };
+        return effect.payloadFingerprint === c.payloadFingerprint
+          ? { claimed: false, effect }
+          : { claimed: false, effect, conflict: 'payload_fingerprint_mismatch' };
+      },
+      update(key, u) {
+        return db.transaction(() => {
+          const current = get(key);
+          if (!current) throw new Error(`No effect ${key} in this habitat`);
+          if (!EFFECT_TRANSITIONS[current.status].includes(u.status)) {
+            throw new Error(`Effect ${key}: ${current.status} -> ${u.status} is not allowed`);
+          }
+          const at = iso();
+          const changed = db
+            .prepare(
+              `UPDATE effects SET status = ?, remote_id = COALESCE(?, remote_id), remote_url = COALESCE(?, remote_url),
+                 detail_json = COALESCE(?, detail_json), updated_at = ?,
+                 dispatched_at = CASE WHEN ? = 'dispatched' THEN ? ELSE dispatched_at END,
+                 confirmed_at = CASE WHEN ? = 'confirmed' THEN ? ELSE confirmed_at END
+               WHERE habitat_id = ? AND effect_key = ? AND status = ?`,
+            )
+            .run(u.status, u.remoteId ?? null, u.remoteUrl ?? null, u.detail === undefined ? null : JSON.stringify(u.detail), at, u.status, at, u.status, at, habitatId, key, current.status).changes;
+          if (changed !== 1) throw new Error(`Effect ${key} changed concurrently`);
+          return get(key)!;
+        })();
+      },
+      get,
+      list(status) {
+        const rows = db
+          .prepare(`SELECT * FROM effects WHERE habitat_id = ? AND (? IS NULL OR status = ?) ORDER BY updated_at DESC`)
+          .all(habitatId, status ?? null, status ?? null) as EffectRow[];
+        return rows.map(rowToEffect);
+      },
+    };
+  }
+
   // --- habitat switching and reset ------------------------------------------
 
   setSessionHabitat(sessionId: string, habitatId: string): void {
@@ -373,6 +434,46 @@ export class Store {
       },
     };
   }
+}
+
+interface EffectRow {
+  id: string;
+  habitat_id: string;
+  effect_key: string;
+  capability: string;
+  destination: string;
+  payload_fingerprint: string;
+  status: string;
+  turn_id: string | null;
+  job_id: string | null;
+  remote_id: string | null;
+  remote_url: string | null;
+  detail_json: string | null;
+  claimed_at: string;
+  dispatched_at: string | null;
+  confirmed_at: string | null;
+  updated_at: string;
+}
+
+function rowToEffect(r: EffectRow): EffectRecord {
+  return EffectRecord.parse({
+    id: r.id,
+    habitatId: r.habitat_id,
+    effectKey: r.effect_key,
+    capability: r.capability,
+    destination: r.destination,
+    payloadFingerprint: r.payload_fingerprint,
+    status: r.status,
+    turnId: r.turn_id ?? undefined,
+    jobId: r.job_id ?? undefined,
+    remoteId: r.remote_id,
+    remoteUrl: r.remote_url,
+    detail: r.detail_json ? JSON.parse(r.detail_json) : null,
+    claimedAt: r.claimed_at,
+    dispatchedAt: r.dispatched_at,
+    confirmedAt: r.confirmed_at,
+    updatedAt: r.updated_at,
+  });
 }
 
 interface TurnRow {

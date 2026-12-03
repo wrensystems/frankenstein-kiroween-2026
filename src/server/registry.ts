@@ -7,7 +7,7 @@ import { CapabilityName, Connection, OrganDescription, type Organ } from '../sha
  * works the same in dev (ssrLoadModule), tests (vitest) and the built server.
  * Adding an organ never edits this file.
  */
-const discovered = import.meta.glob<{ default: Organ<any, any> }>('./organs/*/index.ts', { eager: true });
+const discovered = import.meta.glob<{ default: Organ<any, any> | Organ<any, any>[] }>('./organs/*/index.ts', { eager: true });
 
 export class Registry {
   private readonly organs = new Map<string, Organ<any, any>>();
@@ -56,11 +56,13 @@ export class Registry {
 
 /** Registry of every organ folder found under src/server/organs. */
 export function discoverOrgans(): Registry {
-  const organs = Object.entries(discovered).map(([path, mod]) => {
-    if (!mod.default || typeof mod.default.run !== 'function') {
-      throw new Error(`${path} must default-export an Organ (see src/shared/contracts.ts)`);
+  // A folder may export one organ or an array of organs (e.g. sky.moon and sky.events together).
+  const organs = Object.entries(discovered).flatMap(([path, mod]) => {
+    const list = Array.isArray(mod.default) ? mod.default : [mod.default];
+    for (const o of list) {
+      if (!o || typeof o.run !== 'function') throw new Error(`${path} must default-export an Organ or Organ[] (see src/shared/contracts.ts)`);
     }
-    return mod.default;
+    return list;
   });
   return new Registry(organs);
 }

@@ -51,6 +51,7 @@ export async function execute(
 
   const ctx: OrganContext = {
     host,
+    effects: deps.store.effects(host.habitatId),
     signal,
     now,
     fetch: deps.fetch ?? fetch,

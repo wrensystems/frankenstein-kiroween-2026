@@ -113,4 +113,32 @@ export const migrations: { version: number; name: string; sql: string }[] = [
       CREATE INDEX artifacts_kind ON artifacts(habitat_id, kind, created_at);
     `,
   },
+  {
+    version: 3,
+    name: 'effects ledger',
+    sql: `
+      -- One row per logical external write. Claimed atomically before the remote call;
+      -- never deleted by a habitat reset, so a retry cannot write twice.
+      CREATE TABLE effects (
+        id TEXT PRIMARY KEY,
+        habitat_id TEXT NOT NULL REFERENCES habitats(id) ON DELETE CASCADE,
+        effect_key TEXT NOT NULL,
+        capability TEXT NOT NULL,
+        destination TEXT NOT NULL,
+        payload_fingerprint TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('claimed','dispatched','confirmed','unknown','needs_review')),
+        turn_id TEXT REFERENCES turns(id) ON DELETE SET NULL,
+        job_id TEXT,
+        remote_id TEXT,
+        remote_url TEXT,
+        detail_json TEXT,
+        claimed_at TEXT NOT NULL,
+        dispatched_at TEXT,
+        confirmed_at TEXT,
+        updated_at TEXT NOT NULL,
+        UNIQUE (habitat_id, effect_key)
+      );
+      CREATE INDEX effects_status ON effects(habitat_id, status, updated_at);
+    `,
+  },
 ];

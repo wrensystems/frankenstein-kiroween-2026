@@ -356,6 +356,64 @@ export const Outcome = z.discriminatedUnion('ok', [
 export type Outcome<C = unknown> = { ok: true; result: OrganResult<C> } | { ok: false; failure: Failure };
 
 // ---------------------------------------------------------------------------
+// Effects ledger: durable record of each logical external write
+// ---------------------------------------------------------------------------
+
+/**
+ * claimed: intent persisted, nothing sent. dispatched: the remote call was sent.
+ * confirmed: an independent read found the object and its significant fields match.
+ * unknown: the outcome is not established (crash, timeout after dispatch).
+ * needs_review: the service cannot distinguish outcomes; a person must look.
+ */
+export const EffectState = z.enum(['claimed', 'dispatched', 'confirmed', 'unknown', 'needs_review']);
+export type EffectState = z.infer<typeof EffectState>;
+
+/** Allowed status moves. unknown -> claimed only once non-application is established. */
+export const EFFECT_TRANSITIONS: Record<EffectState, readonly EffectState[]> = {
+  claimed: ['dispatched', 'unknown', 'needs_review'],
+  dispatched: ['confirmed', 'unknown', 'needs_review'],
+  unknown: ['confirmed', 'needs_review', 'claimed'],
+  needs_review: ['confirmed', 'claimed'],
+  confirmed: [],
+};
+
+export const EffectClaim = z.object({
+  /** Stable key for one logical action across retries, unique within a habitat. */
+  effectKey: z.string().min(8).max(300),
+  capability: CapabilityName,
+  /** Exact destination, e.g. "todoist:project/123". */
+  destination: z.string().min(1).max(500),
+  /** Hash of the approved payload. A different payload is a different action. */
+  payloadFingerprint: z.string().min(8).max(200),
+  turnId: Id.optional(),
+  jobId: Id.optional(),
+});
+export type EffectClaim = z.infer<typeof EffectClaim>;
+
+export const EffectRecord = EffectClaim.extend({
+  id: Id,
+  habitatId: Id,
+  status: EffectState,
+  remoteId: z.string().nullable(),
+  remoteUrl: z.string().nullable(),
+  detail: z.unknown().nullable(),
+  claimedAt: IsoTime,
+  dispatchedAt: IsoTime.nullable(),
+  confirmedAt: IsoTime.nullable(),
+  updatedAt: IsoTime,
+});
+export type EffectRecord = z.infer<typeof EffectRecord>;
+
+/**
+ * Result of a claim. `claimed: false` means the key already exists: act on
+ * `effect.status` (reconcile, confirm or show it) and never write again.
+ * `conflict` is set when the existing row has a different payload fingerprint.
+ */
+export type EffectClaimResult =
+  | { claimed: true; effect: EffectRecord }
+  | { claimed: false; effect: EffectRecord; conflict?: 'payload_fingerprint_mismatch' };
+
+// ---------------------------------------------------------------------------
 // Organ implementation types (server-side, declared here so the contract is one file)
 // ---------------------------------------------------------------------------
 
@@ -373,8 +431,27 @@ export interface OrganCache {
   search<V>(text: string, limit?: number): CacheEntry<V>[];
 }
 
+export interface EffectUpdate {
+  status: EffectState;
+  remoteId?: string;
+  remoteUrl?: string;
+  /** Small non-content receipt metadata (read time, compared fields). No payload text. */
+  detail?: unknown;
+}
+
+/** Effects ledger scoped to the calling habitat. Claim before the remote call; update after each step. */
+export interface EffectLedger {
+  claim(c: EffectClaim): EffectClaimResult;
+  /** Compare-and-set along EFFECT_TRANSITIONS; throws on an illegal move. */
+  update(effectKey: string, u: EffectUpdate): EffectRecord;
+  get(effectKey: string): EffectRecord | undefined;
+  list(status?: EffectState): EffectRecord[];
+}
+
 export interface OrganContext {
   host: HostContext;
+  /** Durable effects ledger for this habitat (write and delegate organs). */
+  effects: EffectLedger;
   /** Aborts at the organ timeout or the host deadline, whichever is first. */
   signal: AbortSignal;
   /** Injectable clock. */
