@@ -1,0 +1,103 @@
+{
+  "schema": "frankenstein.connector-fixture/1",
+  "fixture": {
+    "id": "todoist.rest.create-task.normal",
+    "service": "todoist",
+    "capability": "task.create",
+    "upstream": "POST /api/v1/tasks",
+    "scenario": "normal-rest-alternative",
+    "data_origin": "fictional",
+    "execution": "simulated",
+    "synthetic_ids": true,
+    "effect": "write: one task in the dedicated project"
+  },
+  "provenance": {
+    "sources": [
+      {
+        "url": "https://developer.todoist.com/api/v1/",
+        "describes": "MCP 'Tool response format', OAuth scopes and token response, REST tasks, status codes",
+        "retrieved": "2026-12-02"
+      }
+    ],
+    "retrieved": "2026-12-02",
+    "transport": {
+      "name": "https-rest",
+      "endpoint": "https://api.todoist.com/api/v1",
+      "auth": "Authorization: Bearer <OAuth access token or personal API token>",
+      "status": "documented"
+    },
+    "documented_fields": [
+      "field names in the Get Task and Create Task response samples (same shape)",
+      "POST /api/v1/tasks body fields content, description, project_id, priority, labels"
+    ],
+    "illustrative_fields": [
+      "null values for absent fields (sample shows populated values only)",
+      "priority 1 (see README: REST docs and MCP source disagree on direction)",
+      "all ids and values"
+    ],
+    "path_base": "exchanges[*]",
+    "values_note": "'documented' means the field name, type and meaning appear in the vendor material. Every value in this file is invented.",
+    "notes": [
+      "Narrow-scope alternative: task:add plus data:read. Not the first qualification path (the spec starts with the MCP)."
+    ]
+  },
+  "exchanges": [
+    {
+      "request": {
+        "http": {
+          "method": "POST",
+          "url": "https://api.todoist.com/api/v1/tasks",
+          "headers": {
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "Authorization": "Bearer <SYNTHETIC-ACCESS-TOKEN-NOT-A-CREDENTIAL>"
+          }
+        },
+        "body": {
+          "content": "Fixture: check the heron tide table",
+          "description": "Synthetic task from fixtures/connectors/todoist. Not a real task.",
+          "project_id": "FIXTUREproj00001",
+          "priority": 1
+        }
+      },
+      "response": {
+        "http": {
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        },
+        "body": {
+          "user_id": "FIXTUREuser00001",
+          "id": "FIXTUREtask00001",
+          "project_id": "FIXTUREproj00001",
+          "section_id": null,
+          "parent_id": null,
+          "added_by_uid": "FIXTUREuser00001",
+          "assigned_by_uid": null,
+          "responsible_uid": null,
+          "labels": [],
+          "deadline": null,
+          "duration": null,
+          "is_collapsed": false,
+          "checked": false,
+          "is_deleted": false,
+          "added_at": "2026-10-20T09:15:00Z",
+          "completed_at": null,
+          "completed_by_uid": null,
+          "updated_at": "2026-10-20T09:15:00Z",
+          "due": null,
+          "priority": 1,
+          "child_order": 1,
+          "order_key": "a1V",
+          "content": "Fixture: check the heron tide table",
+          "description": "Synthetic task from fixtures/connectors/todoist. Not a real task.",
+          "note_count": 0,
+          "day_order": 0,
+          "completed_count": 0,
+          "postponed_count": 0
+        }
+      }
+    }
+  ]
+}
