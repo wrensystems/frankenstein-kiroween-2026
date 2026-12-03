@@ -23,6 +23,12 @@ describe('numerology.reduce', () => {
     expect(reading.steps).toEqual(['2026-12-03: 2 + 0 + 2 + 6 + 1 + 2 + 0 + 3 = 16', '1 + 6 = 7']);
   });
 
+  it('accepts early years such as 0001-01-01 (digits sum to 3)', async () => {
+    const [reading] = ((await call({ date: '0001-01-01' })).content as any).readings;
+    expect(reading).toMatchObject({ total: 3, reduced: 3 });
+    expect((await run({ date: '0000-01-01' })).ok).toBe(false);
+  });
+
   it('does not keep master numbers: a total of 11 reduces to 2', async () => {
     const [reading] = ((await call({ date: '2000-01-08' })).content as any).readings;
     expect(reading).toMatchObject({ total: 11, reduced: 2 });

@@ -103,6 +103,15 @@ describe('astrology.signs', () => {
     expect(byBody(c.natal.placements, 'Sun').sign).toBe('Taurus');
   });
 
+  it('names the repeated local hour when clocks go back', async () => {
+    const r = await call({ place: greenwich, zone: 'Europe/London', date: '2024-10-27', time: '01:30' });
+    const c = r.content as any;
+    expect(c.natal.note).toMatch(/01:30 happens twice on 2024-10-27/);
+    expect(c.summary).toContain(c.natal.note);
+    expect((r.artifacts[0] as any).payload.body).toContain(c.natal.note);
+    expect(((await call({ place: greenwich, zone: 'Europe/London', date: '2024-10-27', time: '03:30' })).content as any).natal.note).toBeUndefined();
+  });
+
   it('refuses a transit time with no transit date and a time that does not exist', async () => {
     const a = await run({ place: greenwich, zone: 'UTC', date: '2026-12-03', transitTime: '10:00' });
     expect(a.ok).toBe(false);

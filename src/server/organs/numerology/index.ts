@@ -35,7 +35,9 @@ const Args = z
       .regex(/^\d{4}-\d{2}-\d{2}$/, 'use YYYY-MM-DD')
       .refine((s) => {
         const [y, m, d] = s.split('-').map(Number) as [number, number, number];
-        const t = new Date(Date.UTC(y, m - 1, d));
+        // Date.UTC maps years 0 to 99 to 1900 to 1999, so set the year after building the date.
+        const t = new Date(0);
+        t.setUTCFullYear(y, m - 1, d);
         return y >= 1 && t.getUTCFullYear() === y && t.getUTCMonth() === m - 1 && t.getUTCDate() === d;
       }, 'not a real calendar date')
       .optional()

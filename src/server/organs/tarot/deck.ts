@@ -3,7 +3,8 @@ import { createHash } from 'node:crypto';
 /**
  * Frankenstein tarot deck, version 1. 78 cards: 22 major, 56 minor in four
  * suits. Card names and suits are the traditional ones (a public tradition);
- * every prompt is written for this project and is a question, not a meaning.
+ * every prompt is written for this project and ends in a question for the
+ * person (a few open with a short statement), never a meaning or a prediction.
  * A change to a card or its prompt is a new DECK_VERSION, and a draw ID carries
  * the version it was drawn from.
  */

@@ -1,5 +1,5 @@
 import * as Astronomy from 'astronomy-engine';
-import { dayWindow, isoLocal, resolveLocal, round, type PlaceArg } from '../sky/lib';
+import { dayWindow, isoLocal, repeatedHourNote, resolveLocal, round, type PlaceArg } from '../sky/lib';
 
 /**
  * Geocentric tropical astrology from Astronomy Engine. Everything here is local
@@ -61,6 +61,8 @@ export interface Omitted {
 }
 
 export interface Moment {
+  /** Set when the local time happens twice that day (clocks go back) and which one was used. */
+  note?: string;
   /** Local ISO time with offset, or null when the time is unknown. */
   at: string | null;
   /** The instant the positions refer to (local midnight when the time is unknown). */
@@ -99,10 +101,13 @@ export function placementsAt(date: string, time: string | undefined, zone: strin
       const s = signOf(ascendantLongitude(ms, place.latitudeDeg, place.longitudeDeg));
       placements.push({ body: 'Ascendant', status: 'exact', sign: s.sign, longitudeDeg: s.longitudeDeg, degreeInSign: s.degreeInSign, note: 'Depends on exact time and place.' });
     }
-    return { at: isoLocal(ms, zone), asOfMs: ms, timeKnown: true, placements, omitted };
+    const note = repeatedHourNote(date, time, zone, ms);
+    return { at: isoLocal(ms, zone), asOfMs: ms, timeKnown: true, placements, omitted, ...(note ? { note } : {}) };
   }
 
   const { startMs, endMs } = dayWindow(date, zone);
+  // shortcut: sampled every 3 hours, so a planet that crosses a sign line and returns within one gap (a station
+  // right at a sign edge) reads as sign_only. Upgrade to a root search on the longitude if that ever matters.
   const samples = Array.from({ length: 9 }, (_, i) => startMs + ((endMs - startMs) * i) / 8);
   const placements: Placement[] = PLACEMENT_BODIES.filter((b) => b !== 'Moon').map((body) => {
     const signs = samples.map((ms) => signOf(eclipticLongitude(body, ms)).sign);

@@ -36,6 +36,7 @@ const MomentShape = z.object({
   date: z.string(),
   at: z.string().nullable(),
   timeKnown: z.boolean(),
+  note: z.string().optional(),
   placements: z.array(PlacementShape),
   omitted: z.array(z.object({ body: z.string(), reason: z.string() })),
 });
@@ -65,14 +66,14 @@ function describe(p: Placement): string {
 function momentSummary(title: string, date: string, m: Moment, zone: string): string {
   const when = m.timeKnown ? `${date} ${m.at!.slice(11, 16)} (${zoneLabel(m.asOfMs, zone)})` : `${date}, time unknown`;
   const omitted = m.omitted.map((o) => `${o.body} left out: ${o.reason}`).join(' ');
-  return `${title} ${when}: ${m.placements.map(describe).join('; ')}.${omitted ? ` ${omitted}` : ''}`;
+  return `${title} ${when}: ${m.placements.map(describe).join('; ')}.${omitted ? ` ${omitted}` : ''}${m.note ? ` ${m.note}` : ''}`;
 }
 
 function markdownFor(title: string, date: string, m: Moment, zone: string): string {
   const rows = m.placements.map((p) => `| ${p.body} | ${p.sign ?? 'changes sign that day'} | ${p.status === 'exact' ? `${p.degreeInSign!.toFixed(2)}°` : 'unknown'} | ${p.longitudeDeg === null ? 'unknown' : `${p.longitudeDeg}°`} |`);
   const head = `### ${title}: ${date}${m.timeKnown ? ` ${m.at!.slice(11, 16)} (${zoneLabel(m.asOfMs, zone)})` : ', time unknown'}`;
   const left = m.omitted.length ? `\n\nLeft out: ${m.omitted.map((o) => `**${o.body}:** ${o.reason}`).join(' ')}` : '';
-  return `${head}\n\n| Body | Sign | Degree in sign | Ecliptic longitude |\n| --- | --- | --- | --- |\n${rows.join('\n')}${left}`;
+  return `${head}${m.note ? `\n\n${m.note}` : ''}\n\n| Body | Sign | Degree in sign | Ecliptic longitude |\n| --- | --- | --- | --- |\n${rows.join('\n')}${left}`;
 }
 
 const astrology: Organ<z.infer<typeof Args>, z.infer<typeof Content>> = {
@@ -132,7 +133,7 @@ const astrology: Organ<z.infer<typeof Args>, z.infer<typeof Content>> = {
       payload: { format: 'markdown', body },
       provenance,
     };
-    const shape = (date: string, m: Moment) => ({ date, at: m.at, timeKnown: m.timeKnown, placements: m.placements, omitted: m.omitted });
+    const shape = (date: string, m: Moment) => ({ date, at: m.at, timeKnown: m.timeKnown, ...(m.note ? { note: m.note } : {}), placements: m.placements, omitted: m.omitted });
     return {
       content: {
         symbolic: true as const,
