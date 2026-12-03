@@ -42,9 +42,24 @@ flowchart LR
 
 See `ApiPaths` in `src/shared/contracts.ts`: session, habitat select/reset, turns (stream), turn record, encounter history, artifacts, exhibits (save/list/get), media upload (contract only; the media package implements the route).
 
+## Authority boundaries (review of PR #3)
+
+| Boundary | Mechanism |
+| --- | --- |
+| Writes and delegations | `approvals` table; preview → approve by the same session; executor consumes a matching unexpired approval (habitat, actor, capability, target, payload fingerprint) right before dispatch. |
+| Habitat isolation | Composite `(habitat_id, id)` keys and foreign keys on turns, messages, calls and artifacts (migration 4); every child query filters by habitat. |
+| Shared cache | `publicCache` accepts only public origin, public sensitivity and displayable rights. |
+| Effects | Reuse compares capability, destination and payload; `dispatched` → `unknown` at startup; retry only via `retryAfterProof`. |
+| Live inference | `inference_grants` with a micro-USD ceiling; per-call reservation in `input.egress`; usage settles or stays ambiguous. |
+| HTTP | Host must be loopback (or the hosted public origin); unsafe methods need a same-origin `Origin` / `Sec-Fetch-Site`; non-loopback bind needs hosted mode. |
+
 ## Known limits
 
 - The fixture provider does not read free text; only explicit controls invoke organs.
-- Spend reservation and settlement for live inference are not built (usage steps are accepted and ignored).
+- No standing grants yet: every write needs its own approval. `requiredGrants` is declared but has no grant store.
+- Scoped reconciliation reads for `unknown` effects and the due-work tick are Campaign 005.
+- Live usage cost must be reported by the adapter; without it the reservation stays as an ambiguous charge. No settlement UI yet.
+- The live adapter uses raw `fetch`; the pinned official SDK replaces it at live qualification.
+- Hosted mode has no sign-in yet; it is for synthetic judge deployments only (006).
 - Consent filtering of history sent to a provider arrives with cognition (005).
 - AIC images are not shown inline while the challenge stands.

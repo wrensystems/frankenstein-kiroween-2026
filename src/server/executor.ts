@@ -3,10 +3,13 @@ import {
   Failure,
   OrganFailure,
   OrganResult,
+  type Effect,
   type HostContext,
+  type Organ,
   type OrganContext,
   type Outcome,
 } from '../shared/contracts';
+import { payloadFingerprint } from './fingerprint';
 import type { Registry } from './registry';
 import type { Store } from './store';
 
@@ -44,18 +47,42 @@ export async function execute(
     return fail({ state, message: `${organ.title} is ${connection.state}.`, nextStep: connection.nextStep });
   }
 
+  // Writes and delegations need a person's approval of this exact action, consumed right before dispatch.
+  // Compute and read keep the direct path. Tool output and user-supplied IDs can never create an approval.
+  let callHost = host;
+  if (requiresApproval(organ.effect)) {
+    const target = resolveTarget(organ, args.data);
+    if (!target.ok) return fail({ state: 'permission_missing', message: target.message });
+    const fingerprint = payloadFingerprint(organ.name, target.target, args.data);
+    const approval = deps.store.consumeApproval({
+      habitatId: host.habitatId,
+      actorId: host.actor.id,
+      capability: organ.name,
+      target: target.target,
+      payloadFingerprint: fingerprint,
+    });
+    if (!approval) {
+      return fail({
+        state: 'permission_missing',
+        message: `${organ.title} needs your approval for this exact ${organ.effect} to ${target.target}.`,
+        nextStep: 'Preview it (POST /api/approvals) and approve it; a changed payload needs a new approval.',
+      });
+    }
+    callHost = { ...host, approval: { id: approval.id, target: approval.target, payloadFingerprint: approval.payloadFingerprint } };
+  }
+
   const now = deps.now ?? (() => new Date());
   const untilDeadline = Math.max(0, Date.parse(host.deadline) - now().getTime());
   const timeout = AbortSignal.timeout(Math.min(organ.timeoutMs, untilDeadline));
   const signal = outerSignal ? AbortSignal.any([timeout, outerSignal]) : timeout;
 
   const ctx: OrganContext = {
-    host,
+    host: callHost,
     effects: deps.store.effects(host.habitatId),
     signal,
     now,
     fetch: deps.fetch ?? fetch,
-    cache: deps.store.organCache(organ.name),
+    publicCache: deps.store.publicCache(organ.name),
   };
 
   // A write or delegation that stops without a verdict may still have happened upstream.
@@ -96,6 +123,18 @@ export async function execute(
     return fail({ state: 'invalid_result', message: `${organ.title} returned content outside its result schema.` });
   }
   return { ok: true, result: { ...envelope.data, content: content.data } };
+}
+
+export const requiresApproval = (effect: Effect) => effect === 'write' || effect === 'delegate';
+
+/** The exact destination for these validated args, checked against the organ's allowed targets. */
+export function resolveTarget(organ: Organ<any, any>, args: unknown): { ok: true; target: string } | { ok: false; message: string } {
+  const target = organ.target ? organ.target(args) : (organ.allowedTargets[0] ?? '');
+  if (!target) return { ok: false, message: `${organ.title} declares no target for a ${organ.effect}.` };
+  if (!organ.allowedTargets.some((t) => target === t || target.startsWith(t))) {
+    return { ok: false, message: `${organ.title} may not write to ${target}.` };
+  }
+  return { ok: true, target };
 }
 
 /** How long a timed-out write/delegate organ may still take to report its own outcome. */

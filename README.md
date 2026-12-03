@@ -16,6 +16,8 @@ pnpm start        # http://127.0.0.1:4317
 
 `pnpm dev` runs the same server with the client served from source. `pnpm test` runs offline checks with recorded responses. `pnpm smoke:museum owl` makes one live museum call and prints what came back.
 
+The server listens on loopback only. A non-loopback `HOST` needs `FRANKENSTEIN_HOSTED=1` and `FRANKENSTEIN_PUBLIC_ORIGIN` (synthetic habitats only; no sign-in yet).
+
 The database lives outside the repository: `%LOCALAPPDATA%\frankenstein` on Windows, `~/.local/share/frankenstein` elsewhere, or `FRANKENSTEIN_DATA_DIR`. Use **Reset habitat** in the page to return a habitat to its starting history.
 
 Inference defaults to a labelled fixture that calls no model; type a subject and press **Museum search**.

@@ -22,7 +22,7 @@ describe('inference providers', () => {
     expect(invoked).toContainEqual({ type: 'tool_call', capability: 'museum.find', args: { query: 'x' } });
   });
 
-  it('refuses the live provider without key, model and egress approval', () => {
+  it('refuses to load the live provider without key and pinned model', () => {
     expect(() => selectProvider('openai')).toThrow(/OPENAI_API_KEY/);
   });
 
@@ -64,7 +64,9 @@ describe('inference providers', () => {
     ]);
     const provider = openAIResponsesProvider({ apiKey: 'unused', model: 'gpt-test', instructions: '', transport: async () => documented });
     expect(provider.info).toMatchObject({ kind: 'live', egress: true, modalities: ['text', 'image'] });
-    const steps = await collect(provider.propose({ text: 'x', items: [], evidence: [], tools, round: 0 }, AbortSignal.timeout(1000)));
+    await expect(collect(provider.propose({ text: 'x', items: [], evidence: [], tools, round: 0 }, AbortSignal.timeout(1000)))).rejects.toThrow(/no egress grant/);
+    const egress = { grantId: 'igr_1', usageId: 'use_1', providerId: 'openai-responses', reservedUsd: 0.05 };
+    const steps = await collect(provider.propose({ text: 'x', items: [], evidence: [], tools, round: 0, egress }, AbortSignal.timeout(1000)));
     expect(steps.map((s) => s.type)).toEqual(['text', 'tool_call', 'usage']);
     expect(fromToolName(toToolName('sky.position'))).toBe('sky.position');
   });

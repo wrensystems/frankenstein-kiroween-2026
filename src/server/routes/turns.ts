@@ -1,12 +1,14 @@
 import type { FastifyPluginAsync } from 'fastify';
 import { randomUUID } from 'node:crypto';
-import { ApiPaths, InferenceStep, TurnEvent, TurnRequest, type HostContext, type InferenceItem } from '../../shared/contracts';
+import { ApiPaths, InferenceStep, TurnEvent, TurnRequest, type EgressReservation, type HostContext, type InferenceItem, type Provenance } from '../../shared/contracts';
 import { execute } from '../executor';
 
 const TURN_DEADLINE_MS = 30_000;
 const MAX_CALLS = 3;
 const MAX_ROUNDS = 3;
 const HISTORY_TURNS = 8;
+/** Cost reserved per live provider call against the habitat's egress grant. */
+const CALL_RESERVE_USD = Number(process.env.FRANKENSTEIN_INFERENCE_CALL_RESERVE_USD ?? '0.05');
 
 /**
  * POST /api/turns streams NDJSON TurnEvents. The server derives the habitat
@@ -69,12 +71,28 @@ const turns: FastifyPluginAsync = async (app) => {
       let calls = 0;
       for (let round = 0; round < MAX_ROUNDS; round++) {
         let proposedThisRound = 0;
+        // A provider that sends data off the machine needs a server-issued grant and a reserved cost cap per call.
+        let egress: EgressReservation | undefined;
+        if (provider.info.egress) {
+          egress = store.reserveInference(habitatId, provider.info.id, CALL_RESERVE_USD, turnId);
+          if (!egress) {
+            const text = ` is not approved for this habitat, or its spending ceiling is reached. Nothing was sent.`;
+            store.addCreatureText(turnId, habitatId, text);
+            send({ type: 'text', text });
+            break;
+          }
+        }
+        let usage: { inputTokens?: number; outputTokens?: number; costUsd?: number } = {};
+        try {
         for await (const rawStep of provider.propose(
-          { text: turn.text, items: [...items], evidence: [], tools, invoke: round === 0 ? turn.invoke : undefined, round },
+          { text: turn.text, items: [...items], evidence: [], tools, invoke: round === 0 ? turn.invoke : undefined, round, egress },
           abort.signal,
         )) {
           const step = InferenceStep.parse(rawStep);
-          if (step.type === 'usage') continue; // shortcut: spend settlement arrives with live qualification.
+          if (step.type === 'usage') {
+            usage = { inputTokens: step.inputTokens, outputTokens: step.outputTokens, costUsd: step.costUsd };
+            continue;
+          }
           if (step.type === 'text') {
             store.addCreatureText(turnId, habitatId, step.text);
             items.push({ type: 'message', role: 'creature', text: step.text });
@@ -100,16 +118,20 @@ const turns: FastifyPluginAsync = async (app) => {
           items.push({ type: 'tool_result', callId, capability: step.capability, ok: true, output: { content: result.content, provenance: result.provenance } });
           send({ type: 'tool.completed', callId, provenance: result.provenance });
           for (const s of stored) send({ type: 'artifact', callId, stored: s });
-          const summary = describeOutcome(stored.length, result.provenance.source.name, result.provenance.execution, result.provenance.note);
+          const summary = describeOutcome(stored.map((s) => s.artifact.provenance), result.provenance);
           store.addCreatureText(turnId, habitatId, summary);
           send({ type: 'text', text: summary });
         }
+        } finally {
+          // Reported cost settles the reservation; no reported cost keeps it reserved as ambiguous.
+          if (egress) store.settleInference(habitatId, egress.usageId, usage);
+        }
         if (proposedThisRound === 0 || calls >= MAX_CALLS) break;
       }
-      store.finishTurn(turnId, 'completed');
+      store.finishTurn(habitatId, turnId, 'completed');
       send({ type: 'turn.completed', turnId, at: now().toISOString() });
     } catch (err) {
-      store.finishTurn(turnId, 'failed');
+      store.finishTurn(habitatId, turnId, 'failed');
       req.log.error({ err, turnId }, 'turn failed');
       send({ type: 'turn.failed', turnId, message: 'The turn failed on the server. Your draft is kept.' });
     } finally {
@@ -118,9 +140,21 @@ const turns: FastifyPluginAsync = async (app) => {
   });
 };
 
-function describeOutcome(count: number, source: string, execution: string, note?: string): string {
-  const what = count === 0 ? `Nothing came back from ${source}.` : `${count} result${count === 1 ? '' : 's'} from ${source} (${execution}).`;
-  return note ? `${what} ${note}` : what;
+/** One clause per source and execution, so a mixed live/cache result never reads as all live. */
+export function describeOutcome(items: Provenance[], overall: Provenance): string {
+  if (items.length === 0) {
+    return [`Nothing came back from ${overall.source.name}.`, overall.note].filter(Boolean).join(' ');
+  }
+  const groups = new Map<string, { source: string; execution: string; asOf?: string; count: number }>();
+  for (const p of items) {
+    const label = p.execution === 'cache' && p.asOf ? `cache, ${p.asOf.slice(0, 10)}` : p.execution;
+    const key = `${p.source.name}|${label}`;
+    const g = groups.get(key) ?? { source: p.source.name, execution: label, count: 0 };
+    g.count++;
+    groups.set(key, g);
+  }
+  const parts = [...groups.values()].map((g) => `${g.count} from ${g.source} (${g.execution})`);
+  return [`${parts.join('; ')}.`, overall.note].filter(Boolean).join(' ');
 }
 
 export default turns;

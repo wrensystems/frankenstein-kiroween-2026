@@ -1,0 +1,57 @@
+import type { FastifyPluginAsync } from 'fastify';
+import { ApiPaths, ApprovalPreviewRequest, InferenceGrantRequest } from '../../shared/contracts';
+import { requiresApproval, resolveTarget } from '../executor';
+import { payloadFingerprint } from '../fingerprint';
+
+const APPROVAL_TTL_MS = 10 * 60_000;
+
+/**
+ * Preview -> approve for writes and delegations, and egress grants for live
+ * inference. Only these person-facing routes create authority; the turn loop,
+ * providers and tool results cannot. Actor = this session.
+ */
+const approvals: FastifyPluginAsync = async (app) => {
+  app.post(ApiPaths.approvals, async (req, reply) => {
+    const parsed = ApprovalPreviewRequest.safeParse(req.body);
+    if (!parsed.success) return reply.code(400).send({ error: 'invalid_request', issues: parsed.error.issues });
+    const organ = app.frank.registry.get(parsed.data.capability);
+    if (!organ) return reply.code(404).send({ error: 'unknown_capability' });
+    if (!requiresApproval(organ.effect)) return reply.code(400).send({ error: 'no_approval_needed', message: `${organ.name} is a ${organ.effect}.` });
+    const args = organ.args.safeParse(parsed.data.args);
+    if (!args.success) return reply.code(400).send({ error: 'invalid_arguments', issues: args.error.issues });
+    const target = resolveTarget(organ, args.data);
+    if (!target.ok) return reply.code(403).send({ error: 'target_not_allowed', message: target.message });
+    const record = app.frank.store.createApproval({
+      habitatId: req.habitatId,
+      actorId: req.sessionId,
+      capability: organ.name,
+      effect: organ.effect,
+      target: target.target,
+      payload: args.data,
+      payloadFingerprint: payloadFingerprint(organ.name, target.target, args.data),
+      ttlMs: APPROVAL_TTL_MS,
+    });
+    return reply.code(201).send(record);
+  });
+
+  app.get<{ Params: { approvalId: string } }>(ApiPaths.approval, async (req, reply) => {
+    const r = app.frank.store.getApproval(req.habitatId, req.sessionId, req.params.approvalId);
+    return r ?? reply.code(404).send({ error: 'not_found' });
+  });
+
+  app.post<{ Params: { approvalId: string } }>(ApiPaths.approve, async (req, reply) => {
+    const r = app.frank.store.approve(req.habitatId, req.sessionId, req.params.approvalId);
+    return r ?? reply.code(409).send({ error: 'not_approvable', message: 'Only your own pending, unexpired preview can be approved.' });
+  });
+
+  app.get(ApiPaths.inferenceGrants, async (req) => ({ grants: app.frank.store.listInferenceGrants(req.habitatId) }));
+
+  app.post(ApiPaths.inferenceGrants, async (req, reply) => {
+    const parsed = InferenceGrantRequest.safeParse(req.body);
+    if (!parsed.success) return reply.code(400).send({ error: 'invalid_request', issues: parsed.error.issues });
+    const grant = app.frank.store.createInferenceGrant({ habitatId: req.habitatId, actorId: req.sessionId, ...parsed.data });
+    return reply.code(201).send(grant);
+  });
+};
+
+export default approvals;

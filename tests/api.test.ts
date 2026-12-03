@@ -2,7 +2,13 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
+import { z } from 'zod';
+import { Registry } from '../src/server/registry';
 import {
+  ApprovalRecord,
+  InferenceGrant,
+  type EgressReservation,
+  type Organ,
   EncounterHistory,
   ExhibitList,
   ResetResponse,
@@ -39,6 +45,89 @@ async function start(provider: InferenceProvider) {
   });
   return { app, store, close: async () => { await app.close(); store.close(); } };
 }
+
+describe('HTTP boundary, approvals and egress grants', () => {
+  const taskWrite: Organ<{ content: string }, null> = {
+    name: 'task.create', title: 'Test tasks', description: 'Create a task', effect: 'write',
+    args: z.object({ content: z.string().min(1) }), result: z.null(),
+    allowedTargets: ['tasks:test'], requiredGrants: [], dataClasses: ['habitat_text'], timeoutMs: 1000, artifactKinds: [],
+    connection: () => ({ state: 'ready' }),
+    target: () => 'tasks:test/inbox',
+    run: async () => ({ content: null, artifacts: [], provenance: { source: { name: 'Test tasks' }, retrievedAt: new Date().toISOString(), rights: { status: 'owner', credit: 'Yours' }, sensitivity: 'personal', dataOrigin: 'fictional', execution: 'simulated' } }),
+  };
+
+  async function boundaryApp(provider: InferenceProvider = fixtureProvider) {
+    const store = openStore(':memory:');
+    const habitats = seedHabitats(store);
+    const app = await buildApp({ services: { store, registry: new Registry([taskWrite]), provider, defaultHabitatId: habitats[0]!.id, now: () => new Date(), fetch: recordedFetch } });
+    const res = await app.inject({ method: 'GET', url: '/api/session' });
+    const cookie = String(res.headers['set-cookie']).split(';')[0]!;
+    const post = (url: string, payload?: unknown, headers: Record<string, string> = {}) =>
+      app.inject({
+        method: 'POST',
+        url,
+        headers: { cookie, ...(payload === undefined ? {} : { 'content-type': 'application/json' }), ...headers },
+        payload: payload === undefined ? undefined : JSON.stringify(payload),
+      });
+    const turnEvents = async (payload: unknown) => (await post('/api/turns', payload)).body.trim().split('\n').map((l) => TurnEvent.parse(JSON.parse(l)));
+    return { app, store, cookie, post, turnEvents };
+  }
+
+  it('refuses foreign hosts and cross-site state changes', async () => {
+    const { app, post } = await boundaryApp();
+    expect((await app.inject({ method: 'GET', url: '/api/session', headers: { host: 'evil.example' } })).statusCode).toBe(403);
+    expect((await post('/api/habitat/reset', undefined, { origin: 'https://evil.example' })).statusCode).toBe(403);
+    expect((await post('/api/habitat/reset', undefined, { 'sec-fetch-site': 'cross-site' })).statusCode).toBe(403);
+    expect((await post('/api/habitat/reset', undefined, { origin: 'http://localhost:80' })).statusCode).toBe(200);
+    await app.close();
+  });
+
+  it('runs a write only after the person previews and approves that exact payload', async () => {
+    const { app, post, turnEvents } = await boundaryApp();
+    const invoke = { capability: 'task.create', args: { content: 'Fix the clock' } };
+    const denied = await turnEvents({ text: 'task', invoke });
+    expect(denied.find((e) => e.type === 'tool.failed')).toMatchObject({ failure: { state: 'permission_missing' } });
+
+    const previewRes = await post('/api/approvals', invoke);
+    expect(previewRes.statusCode, previewRes.body).toBe(201);
+    const preview = ApprovalRecord.parse(previewRes.json());
+    expect(preview).toMatchObject({ status: 'pending', target: 'tasks:test/inbox', payload: { content: 'Fix the clock' } });
+    expect((await turnEvents({ text: 'task', invoke })).some((e) => e.type === 'tool.failed')).toBe(true); // pending is not approved
+    expect(ApprovalRecord.parse((await post(`/api/approvals/${preview.id}/approve`)).json()).status).toBe('approved');
+
+    const changed = await turnEvents({ text: 'task', invoke: { ...invoke, args: { content: 'Fix the clock twice' } } });
+    expect(changed.find((e) => e.type === 'tool.failed')).toMatchObject({ failure: { state: 'permission_missing' } });
+    const done = await turnEvents({ text: 'task', invoke });
+    expect(done.some((e) => e.type === 'tool.completed')).toBe(true);
+    const again = await turnEvents({ text: 'task', invoke });
+    expect(again.find((e) => e.type === 'tool.failed')).toMatchObject({ failure: { state: 'permission_missing' } });
+    expect((await post(`/api/approvals/${preview.id}/approve`)).statusCode).toBe(409);
+    await app.close();
+  });
+
+  it('sends nothing to a live provider without a grant, and reserves and settles with one', async () => {
+    const seen: (EgressReservation | undefined)[] = [];
+    const live: InferenceProvider = {
+      info: { id: 'test-live', label: 'Test live provider', kind: 'live', model: 'm', modalities: ['text'], toolCalling: false, egress: true },
+      async *propose(input) {
+        seen.push(input.egress);
+        yield { type: 'text', text: 'hello' };
+        yield { type: 'usage', inputTokens: 10, outputTokens: 5, costUsd: 0.01 };
+      },
+    };
+    const { app, store, post, turnEvents } = await boundaryApp(live);
+    const blocked = await turnEvents({ text: 'hi' });
+    expect(seen).toHaveLength(0);
+    expect(blocked.find((e) => e.type === 'text')).toMatchObject({ text: expect.stringMatching(/not approved/) });
+
+    const grant = InferenceGrant.parse((await post('/api/inference/grants', { providerId: 'test-live', maxCostUsd: 0.2, hours: 1 })).json());
+    await turnEvents({ text: 'hi' });
+    expect(seen[0]).toMatchObject({ grantId: grant.id, providerId: 'test-live', reservedUsd: 0.05 });
+    const after = store.listInferenceGrants(grant.habitatId)[0]!;
+    expect(after).toMatchObject({ reservedUsd: 0, spentUsd: 0.01 });
+    await app.close();
+  });
+});
 
 describe('encounter persistence, replay and exhibits over HTTP', () => {
   let cookie = '';

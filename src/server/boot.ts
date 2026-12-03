@@ -1,7 +1,7 @@
 import { homedir } from 'node:os';
 import { join, relative, resolve } from 'node:path';
 import type { ViteDevServer } from 'vite';
-import { buildApp } from './app';
+import { buildApp, isLoopbackHost } from './app';
 import { selectProvider } from './inference';
 import { discoverOrgans } from './registry';
 import { seedHabitats } from './seed';
@@ -35,12 +35,18 @@ export async function boot({ root, vite }: BootOptions) {
   }
   const registry = discoverOrgans();
   const provider = selectProvider();
+  const interrupted = store.markInterruptedDispatches();
+  // shortcut: hosted mode has no sign-in yet; it is for synthetic judge deployments only (006).
+  const publicOrigin = process.env.FRANKENSTEIN_HOSTED === '1' ? process.env.FRANKENSTEIN_PUBLIC_ORIGIN : undefined;
+  if (process.env.FRANKENSTEIN_HOSTED === '1' && !publicOrigin) throw new Error('FRANKENSTEIN_HOSTED=1 needs FRANKENSTEIN_PUBLIC_ORIGIN.');
 
   const app = await buildApp({
     services: { store, registry, provider, defaultHabitatId, now: () => new Date(), fetch },
     clientDir: vite ? undefined : join(root, 'dist', 'client'),
     logger: true,
+    publicOrigin,
   });
+  if (interrupted) app.log.warn({ interrupted }, 'Effects left dispatched by a previous process are now unknown and need reconciliation.');
 
   if (vite) {
     app.setNotFoundHandler((req, reply) => {
@@ -55,6 +61,11 @@ export async function boot({ root, vite }: BootOptions) {
 
   const port = Number(process.env.PORT ?? 4317);
   const host = process.env.HOST ?? '127.0.0.1';
+  if (!isLoopbackHost(host) && !publicOrigin) {
+    throw new Error(
+      `Refusing to listen on ${host}: set FRANKENSTEIN_HOSTED=1 and FRANKENSTEIN_PUBLIC_ORIGIN for a hosted deployment (synthetic habitats only until sign-in exists).`,
+    );
+  }
   const rel = relative(root, dbFile);
   if (!rel.startsWith('..') || /onedrive/i.test(dbFile)) {
     app.log.warn({ dbFile }, 'The database is inside the repository or a synced folder. Set FRANKENSTEIN_DATA_DIR to a local disk path.');

@@ -62,22 +62,28 @@ async function fromSource(src: CollectionSource, query: string, limit: number, c
     try {
       const got = await src.search(query, limit, ctx, AbortSignal.any([ctx.signal, AbortSignal.timeout(LIVE_TIMEOUT_MS)]));
       const hits = got.hits.slice(0, limit);
+      const at = ctx.now().toISOString();
+      const base = { retrievedAt: at, asOf: at, sensitivity: 'public', dataOrigin: 'public', execution: 'live' } as const;
       if (hits.length > 0) {
         const value: Cached = { collection: src.key, query, total: got.total, hits };
-        ctx.cache.put(key, value, [query, ...hits.flatMap((h) => [h.title, h.maker])].join(' '));
+        // Only public-domain hits with images reach here (see aic.ts / met.ts filters).
+        ctx.publicCache.put(key, value, [query, ...hits.flatMap((h) => [h.title, h.maker])].join(' '), {
+          ...base,
+          source: { name: src.name },
+          rights: { status: 'public_domain', license: 'CC0-1.0', licenseUrl: CC0, credit: `${src.name} (CC0)` },
+        });
       }
-      const at = ctx.now().toISOString();
       return {
         status: { collection: src.key, name: src.name, execution: 'live', total: got.total },
         hits,
-        provenance: { retrievedAt: at, asOf: at, sensitivity: 'public', dataOrigin: 'public', execution: 'live' },
+        provenance: base,
       };
     } catch (err) {
       liveError = err instanceof OrganFailure ? err.failure.message : (err as Error).message;
     }
   }
-  const exact = ctx.cache.get<Cached>(key);
-  const hit = exact ?? ctx.cache.search<Cached>(query, 10).find((e) => e.value.collection === src.key);
+  const exact = ctx.publicCache.get<Cached>(key);
+  const hit = exact ?? ctx.publicCache.search<Cached>(query, 10).find((e) => e.value.collection === src.key);
   if (!hit) {
     return { status: { collection: src.key, name: src.name, execution: 'failed', total: 0, note: `${src.name}: ${liveError}; nothing related is cached.` }, hits: [] };
   }
@@ -146,7 +152,8 @@ const museum: Organ<z.infer<typeof Args>, Content> = {
         artifacts.push(toArtifact(h, src, o.provenance));
       }
     }
-    const anyLive = outcomes.some((o) => o.status.execution === 'live');
+    // The aggregate is only "live" when every answering collection was live; per-source labels stay on each artifact.
+    const anyLive = outcomes.filter((o) => o.status.execution !== 'failed').every((o) => o.status.execution === 'live');
     const at = ctx.now().toISOString();
     const notes = outcomes.map((o) => o.status.note).filter(Boolean).join(' ');
     return {
@@ -155,7 +162,7 @@ const museum: Organ<z.infer<typeof Args>, Content> = {
       provenance: {
         source: { name: outcomes.map((o) => o.status.name).join(' + ') },
         retrievedAt: at,
-        asOf: anyLive ? at : outcomes.find((o) => o.status.asOf)?.status.asOf,
+        asOf: anyLive ? at : outcomes.map((o) => o.status.asOf).filter((x): x is string => !!x).sort()[0],
         rights: { status: 'public_domain', license: 'CC0-1.0', licenseUrl: CC0, credit: 'Collection data: The Metropolitan Museum of Art and the Art Institute of Chicago (CC0).' },
         sensitivity: 'public',
         dataOrigin: 'public',

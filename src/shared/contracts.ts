@@ -313,8 +313,77 @@ export const HostContext = z.object({
   jobId: Id.optional(),
   deadline: IsoTime,
   budget: z.object({ maxCalls: z.number().int().positive().optional(), maxCostUsd: z.number().nonnegative().optional() }).default({}),
+  /**
+   * Set by the executor for write/delegate calls only: the approval it consumed
+   * right before dispatch. The organ must write to exactly this target.
+   */
+  approval: z.object({ id: Id, target: z.string(), payloadFingerprint: z.string() }).optional(),
 });
 export type HostContext = z.infer<typeof HostContext>;
+
+// ---------------------------------------------------------------------------
+// Approvals: a person's consent to one exact write or delegation
+// ---------------------------------------------------------------------------
+
+export const ApprovalStatus = z.enum(['pending', 'approved', 'consumed', 'revoked']);
+export type ApprovalStatus = z.infer<typeof ApprovalStatus>;
+
+/** POST /api/approvals: ask the server to preview one exact write or delegation. */
+export const ApprovalPreviewRequest = z.object({ capability: CapabilityName, args: z.unknown() });
+export type ApprovalPreviewRequest = z.infer<typeof ApprovalPreviewRequest>;
+
+/** Server-computed preview: what will happen, where, with which payload. */
+export const ApprovalRecord = z.object({
+  id: Id,
+  habitatId: Id,
+  capability: CapabilityName,
+  effect: Effect,
+  /** Exact destination the organ will write to. */
+  target: z.string(),
+  /** Validated arguments exactly as they will be sent to the organ. */
+  payload: z.unknown(),
+  payloadFingerprint: z.string(),
+  status: ApprovalStatus,
+  createdAt: IsoTime,
+  expiresAt: IsoTime,
+  approvedAt: IsoTime.nullable(),
+  consumedAt: IsoTime.nullable(),
+});
+export type ApprovalRecord = z.infer<typeof ApprovalRecord>;
+
+// ---------------------------------------------------------------------------
+// Inference egress grants: approval to send habitat data to a live provider, with a ceiling
+// ---------------------------------------------------------------------------
+
+/** POST /api/inference/grants: the person approves egress to one provider up to a ceiling. */
+export const InferenceGrantRequest = z.object({
+  providerId: z.string().min(1).max(100),
+  maxCostUsd: z.number().positive().max(20),
+  hours: z.number().positive().max(24).default(2),
+});
+export type InferenceGrantRequest = z.infer<typeof InferenceGrantRequest>;
+
+export const InferenceGrant = z.object({
+  id: Id,
+  habitatId: Id,
+  providerId: z.string(),
+  maxCostUsd: z.number(),
+  reservedUsd: z.number(),
+  spentUsd: z.number(),
+  status: z.enum(['active', 'revoked']),
+  createdAt: IsoTime,
+  expiresAt: IsoTime,
+});
+export type InferenceGrant = z.infer<typeof InferenceGrant>;
+
+/** Attached by the host to every live inference call: the grant and the cost reserved for this call. */
+export const EgressReservation = z.object({
+  grantId: Id,
+  usageId: Id,
+  providerId: z.string(),
+  reservedUsd: z.number().positive(),
+});
+export type EgressReservation = z.infer<typeof EgressReservation>;
 
 export const OrganResult = z.object({
   /** Typed content validated against the organ's own result schema. */
@@ -368,14 +437,31 @@ export type Outcome<C = unknown> = { ok: true; result: OrganResult<C> } | { ok: 
 export const EffectState = z.enum(['claimed', 'dispatched', 'confirmed', 'unknown', 'needs_review']);
 export type EffectState = z.infer<typeof EffectState>;
 
-/** Allowed status moves. unknown -> claimed only once non-application is established. */
+/**
+ * Allowed status moves through update(). Returning unknown/needs_review to
+ * claimed is NOT here: it needs EffectLedger.retryAfterProof with evidence
+ * that the first attempt did not apply.
+ */
 export const EFFECT_TRANSITIONS: Record<EffectState, readonly EffectState[]> = {
   claimed: ['dispatched', 'unknown', 'needs_review'],
   dispatched: ['confirmed', 'unknown', 'needs_review'],
-  unknown: ['confirmed', 'needs_review', 'claimed'],
-  needs_review: ['confirmed', 'claimed'],
+  unknown: ['confirmed', 'needs_review'],
+  needs_review: ['confirmed'],
   confirmed: [],
 };
+
+/** Evidence that an earlier attempt did not apply upstream, required before a retry. */
+export const NonApplicationProof = z.object({
+  kind: z.enum([
+    'readback_absent', // an independent scoped read found no matching object
+    'upstream_rejected', // the service answered with a definite rejection for this attempt
+    'idempotent_replay', // the upstream documents safe replay under the same key
+  ]),
+  observedAt: IsoTime,
+  /** Non-content detail: endpoint read, status code, compared fields. */
+  detail: z.record(z.string(), z.unknown()).default({}),
+});
+export type NonApplicationProof = z.infer<typeof NonApplicationProof>;
 
 export const EffectClaim = z.object({
   /** Stable key for one logical action across retries, unique within a habitat. */
@@ -411,7 +497,7 @@ export type EffectRecord = z.infer<typeof EffectRecord>;
  */
 export type EffectClaimResult =
   | { claimed: true; effect: EffectRecord }
-  | { claimed: false; effect: EffectRecord; conflict?: 'payload_fingerprint_mismatch' };
+  | { claimed: false; effect: EffectRecord; conflict?: { mismatched: ('capability' | 'destination' | 'payloadFingerprint')[] } };
 
 // ---------------------------------------------------------------------------
 // Organ implementation types (server-side, declared here so the contract is one file)
@@ -423,10 +509,15 @@ export interface CacheEntry<V = unknown> {
   storedAt: IsoTime;
 }
 
-/** Dated cache scoped to one organ. Only store content whose rights allow display. */
-export interface OrganCache {
+/**
+ * Dated cache of PUBLIC results, shared by all habitats and scoped to one organ.
+ * put() refuses anything whose provenance is not public origin, public
+ * sensitivity and displayable rights. Private or habitat data belongs in
+ * habitat-scoped storage (artifacts, effects), never here.
+ */
+export interface PublicCache {
   get<V>(key: string): CacheEntry<V> | undefined;
-  put(key: string, value: unknown, searchText: string): void;
+  put(key: string, value: unknown, searchText: string, provenance: Provenance): void;
   /** FTS5 search over cached entries' search text. */
   search<V>(text: string, limit?: number): CacheEntry<V>[];
 }
@@ -444,6 +535,8 @@ export interface EffectLedger {
   claim(c: EffectClaim): EffectClaimResult;
   /** Compare-and-set along EFFECT_TRANSITIONS; throws on an illegal move. */
   update(effectKey: string, u: EffectUpdate): EffectRecord;
+  /** unknown | needs_review -> claimed, only with proof the earlier attempt did not apply. */
+  retryAfterProof(effectKey: string, proof: NonApplicationProof): EffectRecord;
   get(effectKey: string): EffectRecord | undefined;
   list(status?: EffectState): EffectRecord[];
 }
@@ -458,7 +551,8 @@ export interface OrganContext {
   now(): Date;
   /** Injectable fetch (tests pass a recorded transport). */
   fetch: typeof fetch;
-  cache: OrganCache;
+  /** Public-only dated cache. Never put habitat or private data here. */
+  publicCache: PublicCache;
 }
 
 export interface OrganRegistration<A = unknown, C = unknown> {
@@ -474,6 +568,12 @@ export interface OrganRegistration<A = unknown, C = unknown> {
   timeoutMs: number;
   artifactKinds: ArtifactKind[];
   connection(): Connection | Promise<Connection>;
+  /**
+   * Write/delegate only: the exact destination these validated arguments will
+   * reach (e.g. "todoist:project/123"). It must start with one of allowedTargets.
+   * The approval binds to it. Defaults to allowedTargets[0].
+   */
+  target?(args: A): string;
 }
 
 export interface Organ<A = unknown, C = unknown> extends OrganRegistration<A, C> {
@@ -568,6 +668,12 @@ export interface InferenceInput {
   invoke?: { capability: CapabilityName; args: unknown };
   /** 0 for the first call in a turn; incremented after each batch of tool results. */
   round: number;
+  /**
+   * Server-issued egress grant and the cost reserved for this call. The host
+   * sets it only for providers with info.egress; a live provider must refuse
+   * to send anything without it.
+   */
+  egress?: EgressReservation;
 }
 
 /**
@@ -674,6 +780,10 @@ export const ApiPaths = {
   artifact: '/api/artifacts/:artifactId', // GET -> StoredArtifact
   exhibits: '/api/exhibits', // GET -> ExhibitList; POST ExhibitSaveRequest -> StoredArtifact (kind exhibit)
   exhibit: '/api/exhibits/:artifactId', // GET -> StoredArtifact (kind exhibit)
+  approvals: '/api/approvals', // POST ApprovalPreviewRequest -> ApprovalRecord (pending preview)
+  approval: '/api/approvals/:approvalId', // GET -> ApprovalRecord
+  approve: '/api/approvals/:approvalId/approve', // POST -> ApprovalRecord (approved)
+  inferenceGrants: '/api/inference/grants', // GET -> { grants }; POST InferenceGrantRequest -> InferenceGrant
   media: '/api/media', // POST multipart (field "file") -> MediaUploadResponse
   mediaContent: '/api/media/:mediaId', // GET -> the bytes, same origin, habitat-scoped
 } as const;

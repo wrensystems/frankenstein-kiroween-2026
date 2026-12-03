@@ -97,7 +97,9 @@ export interface ResponsesOptions {
   apiKey: string;
   model: string;
   instructions: string;
-  /** Injectable for tests; defaults to POST https://api.openai.com/v1/responses. */
+  /** Caps output per call so a reservation can cover it. */
+  maxOutputTokens?: number;
+  /** Injectable for tests; defaults to POST https://api.openai.com/v1/responses. shortcut: raw fetch; switch to the pinned official SDK at live qualification. */
   transport?: (body: unknown, signal: AbortSignal) => Promise<unknown>;
 }
 
@@ -117,7 +119,11 @@ export function openAIResponsesProvider(opts: ResponsesOptions): InferenceProvid
   return {
     info: { id: 'openai-responses', label: `OpenAI ${opts.model} (unqualified)`, kind: 'live', model: opts.model, modalities: ['text', 'image'], toolCalling: true, egress: true },
     async *propose(input, signal) {
-      const body = await transport(toResponsesRequest(opts.model, input, opts.instructions), signal);
+      // Refuse to send anything without a server-issued egress grant and a reserved cost cap for this call.
+      if (!input.egress || input.egress.providerId !== 'openai-responses' || !(input.egress.reservedUsd > 0)) {
+        throw new Error('openai-responses: no egress grant with a reserved cost for this call; nothing was sent.');
+      }
+      const body = await transport({ ...toResponsesRequest(opts.model, input, opts.instructions), max_output_tokens: opts.maxOutputTokens ?? 800 }, signal);
       yield* fromResponsesBody(body);
     },
   };

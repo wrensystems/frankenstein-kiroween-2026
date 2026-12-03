@@ -9,15 +9,20 @@ import {
   StoredArtifact,
   TurnRecord,
   EFFECT_TRANSITIONS,
+  ApprovalRecord,
   EffectClaim,
   EffectRecord,
+  EgressReservation,
+  InferenceGrant,
+  NonApplicationProof,
+  Provenance,
+  type Effect,
   type EffectLedger,
+  type PublicCache,
   type ExhibitPayload,
   type ExhibitSaveRequest,
   type CacheEntry,
   type Failure,
-  type OrganCache,
-  type Provenance,
   type ProviderInfo,
 } from '../shared/contracts';
 import { migrations } from './migrations';
@@ -37,12 +42,21 @@ export function openStore(file: string, now: () => Date = () => new Date()): Sto
 
 export function migrate(db: Db): void {
   const current = db.pragma('user_version', { simple: true }) as number;
-  for (const m of migrations) {
-    if (m.version <= current) continue;
-    db.transaction(() => {
-      db.exec(m.sql);
-      db.pragma(`user_version = ${m.version}`);
-    })();
+  if (current >= migrations.at(-1)!.version) return;
+  // Table rebuilds need foreign keys off; they are checked before each commit and turned back on.
+  db.pragma('foreign_keys = OFF');
+  try {
+    for (const m of migrations) {
+      if (m.version <= current) continue;
+      db.transaction(() => {
+        db.exec(m.sql);
+        const broken = db.pragma('foreign_key_check') as unknown[];
+        if (broken.length) throw new Error(`Migration ${m.version} (${m.name}) left ${broken.length} broken references`);
+        db.pragma(`user_version = ${m.version}`);
+      })();
+    }
+  } finally {
+    db.pragma('foreign_keys = ON');
   }
 }
 
@@ -134,8 +148,8 @@ export class Store {
       .run(turnId, habitatId, text, this.iso());
   }
 
-  finishTurn(turnId: string, status: 'completed' | 'failed'): void {
-    this.db.prepare(`UPDATE turns SET status = ?, completed_at = ? WHERE id = ?`).run(status, this.iso(), turnId);
+  finishTurn(habitatId: string, turnId: string, status: 'completed' | 'failed'): void {
+    this.db.prepare(`UPDATE turns SET status = ?, completed_at = ? WHERE habitat_id = ? AND id = ?`).run(status, this.iso(), habitatId, turnId);
   }
 
   startToolCall(c: { id: string; turnId: string; habitatId: string; capability: string; args: unknown }): void {
@@ -157,13 +171,13 @@ export class Store {
     this.db.transaction(() => {
       if ('failure' in outcome) {
         this.db
-          .prepare(`UPDATE tool_calls SET status='failed', failure_json=?, completed_at=? WHERE id=?`)
-          .run(JSON.stringify(outcome.failure), at, c.id);
+          .prepare(`UPDATE tool_calls SET status='failed', failure_json=?, completed_at=? WHERE habitat_id=? AND id=?`)
+          .run(JSON.stringify(outcome.failure), at, c.habitatId, c.id);
         return;
       }
       this.db
-        .prepare(`UPDATE tool_calls SET status='completed', provenance_json=?, completed_at=? WHERE id=?`)
-        .run(JSON.stringify(outcome.provenance), at, c.id);
+        .prepare(`UPDATE tool_calls SET status='completed', provenance_json=?, completed_at=? WHERE habitat_id=? AND id=?`)
+        .run(JSON.stringify(outcome.provenance), at, c.habitatId, c.id);
       for (const a of outcome.artifacts) {
         stored.push(this.insertArtifact(a, { habitatId: c.habitatId, turnId: c.turnId, toolCallId: c.id, at }));
       }
@@ -225,15 +239,15 @@ export class Store {
 
   private toTurnRecord(t: TurnRow): TurnRecord {
     const messages = this.db
-      .prepare(`SELECT role, text, created_at AS at FROM turn_messages WHERE turn_id = ? ORDER BY id`)
-      .all(t.id);
+      .prepare(`SELECT role, text, created_at AS at FROM turn_messages WHERE habitat_id = ? AND turn_id = ? ORDER BY id`)
+      .all(t.habitat_id, t.id);
     const calls = (
       this.db
         .prepare(
           `SELECT id, capability, args_json, status, provenance_json, failure_json, started_at, completed_at
-           FROM tool_calls WHERE turn_id = ? ORDER BY started_at, rowid`,
+           FROM tool_calls WHERE habitat_id = ? AND turn_id = ? ORDER BY started_at, rowid`,
         )
-        .all(t.id) as { id: string; capability: string; args_json: string; status: string; provenance_json: string | null; failure_json: string | null; started_at: string; completed_at: string | null }[]
+        .all(t.habitat_id, t.id) as { id: string; capability: string; args_json: string; status: string; provenance_json: string | null; failure_json: string | null; started_at: string; completed_at: string | null }[]
     ).map((c) => ({
       id: c.id,
       capability: c.capability,
@@ -248,9 +262,9 @@ export class Store {
       this.db
         .prepare(
           `SELECT id, kind, title, payload_json, provenance_json, habitat_id, turn_id, created_at
-           FROM artifacts WHERE turn_id = ? ORDER BY created_at, rowid`,
+           FROM artifacts WHERE habitat_id = ? AND turn_id = ? ORDER BY created_at, rowid`,
         )
-        .all(t.id) as ArtifactRow[]
+        .all(t.habitat_id, t.id) as ArtifactRow[]
     ).map(rowToStored);
     return TurnRecord.parse({
       id: t.id,
@@ -336,9 +350,27 @@ export class Store {
           .run(`eff_${randomUUID()}`, habitatId, c.effectKey, c.capability, c.destination, c.payloadFingerprint, c.turnId ?? null, c.jobId ?? null, at, at).changes;
         const effect = get(c.effectKey)!;
         if (inserted === 1) return { claimed: true, effect };
-        return effect.payloadFingerprint === c.payloadFingerprint
-          ? { claimed: false, effect }
-          : { claimed: false, effect, conflict: 'payload_fingerprint_mismatch' };
+        // A reused key must describe the same action: capability, destination and payload.
+        const mismatched = (['capability', 'destination', 'payloadFingerprint'] as const).filter((f) => effect[f] !== c[f]);
+        return mismatched.length ? { claimed: false, effect, conflict: { mismatched } } : { claimed: false, effect };
+      },
+      retryAfterProof(key, input) {
+        const proof = NonApplicationProof.parse(input);
+        return db.transaction(() => {
+          const current = get(key);
+          if (!current) throw new Error(`No effect ${key} in this habitat`);
+          if (current.status !== 'unknown' && current.status !== 'needs_review') {
+            throw new Error(`Effect ${key}: retry needs status unknown or needs_review, not ${current.status}`);
+          }
+          const changed = db
+            .prepare(
+              `UPDATE effects SET status = 'claimed', detail_json = ?, updated_at = ?, dispatched_at = NULL
+               WHERE habitat_id = ? AND effect_key = ? AND status = ?`,
+            )
+            .run(JSON.stringify({ previous: current.detail, retriedFrom: current.status, nonApplication: proof }), iso(), habitatId, key, current.status).changes;
+          if (changed !== 1) throw new Error(`Effect ${key} changed concurrently`);
+          return get(key)!;
+        })();
       },
       update(key, u) {
         return db.transaction(() => {
@@ -371,6 +403,140 @@ export class Store {
     };
   }
 
+  /**
+   * Startup sweep: no process owns a `dispatched` effect after a restart, so
+   * its outcome is unknown. shortcut: scoped reconciliation reads that resolve
+   * unknown effects arrive with the due-work tick (Campaign 005).
+   */
+  markInterruptedDispatches(): number {
+    return this.db
+      .prepare(
+        `UPDATE effects SET status = 'unknown', updated_at = ?,
+           detail_json = json_object('reason', 'process restarted after dispatch', 'previous', json(COALESCE(detail_json, 'null')))
+         WHERE status = 'dispatched'`,
+      )
+      .run(this.iso()).changes;
+  }
+
+  // --- approvals ---------------------------------------------------------------
+
+  createApproval(a: { habitatId: string; actorId: string; capability: string; effect: Effect; target: string; payload: unknown; payloadFingerprint: string; ttlMs: number }): ApprovalRecord {
+    const id = `apr_${randomUUID()}`;
+    const now = this.now();
+    this.db
+      .prepare(
+        `INSERT INTO approvals (id, habitat_id, actor_id, capability, target, payload_fingerprint, payload_json, status, created_at, expires_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
+      )
+      .run(id, a.habitatId, a.actorId, a.capability, a.target, a.payloadFingerprint, JSON.stringify({ effect: a.effect, payload: a.payload }), now.toISOString(), new Date(now.getTime() + a.ttlMs).toISOString());
+    return this.getApproval(a.habitatId, a.actorId, id)!;
+  }
+
+  getApproval(habitatId: string, actorId: string, id: string): ApprovalRecord | undefined {
+    const r = this.db.prepare(`SELECT * FROM approvals WHERE habitat_id = ? AND actor_id = ? AND id = ?`).get(habitatId, actorId, id) as ApprovalRow | undefined;
+    return r ? rowToApproval(r) : undefined;
+  }
+
+  /** The person approves their own pending, unexpired preview. */
+  approve(habitatId: string, actorId: string, id: string): ApprovalRecord | undefined {
+    const at = this.iso();
+    const changed = this.db
+      .prepare(
+        `UPDATE approvals SET status = 'approved', approved_at = ?
+         WHERE habitat_id = ? AND actor_id = ? AND id = ? AND status = 'pending' AND expires_at > ?`,
+      )
+      .run(at, habitatId, actorId, id, at).changes;
+    return changed === 1 ? this.getApproval(habitatId, actorId, id) : undefined;
+  }
+
+  /**
+   * Atomically consume one approved, unexpired approval that matches habitat,
+   * actor, capability, target and payload fingerprint. Called right before dispatch.
+   */
+  consumeApproval(m: { habitatId: string; actorId: string; capability: string; target: string; payloadFingerprint: string }): ApprovalRecord | undefined {
+    const at = this.iso();
+    return this.db.transaction(() => {
+      const r = this.db
+        .prepare(
+          `SELECT * FROM approvals WHERE habitat_id = ? AND actor_id = ? AND capability = ? AND target = ?
+             AND payload_fingerprint = ? AND status = 'approved' AND expires_at > ? ORDER BY approved_at LIMIT 1`,
+        )
+        .get(m.habitatId, m.actorId, m.capability, m.target, m.payloadFingerprint, at) as ApprovalRow | undefined;
+      if (!r) return undefined;
+      const changed = this.db
+        .prepare(`UPDATE approvals SET status = 'consumed', consumed_at = ? WHERE habitat_id = ? AND id = ? AND status = 'approved'`)
+        .run(at, m.habitatId, r.id).changes;
+      return changed === 1 ? this.getApproval(m.habitatId, m.actorId, r.id) : undefined;
+    })();
+  }
+
+  // --- inference egress grants and spend ---------------------------------------
+
+  createInferenceGrant(g: { habitatId: string; actorId: string; providerId: string; maxCostUsd: number; hours: number }): InferenceGrant {
+    const id = `igr_${randomUUID()}`;
+    const now = this.now();
+    this.db
+      .prepare(
+        `INSERT INTO inference_grants (id, habitat_id, actor_id, provider_id, max_micros, status, created_at, expires_at)
+         VALUES (?, ?, ?, ?, ?, 'active', ?, ?)`,
+      )
+      .run(id, g.habitatId, g.actorId, g.providerId, Math.round(g.maxCostUsd * 1e6), now.toISOString(), new Date(now.getTime() + g.hours * 3_600_000).toISOString());
+    return this.listInferenceGrants(g.habitatId).find((x) => x.id === id)!;
+  }
+
+  listInferenceGrants(habitatId: string): InferenceGrant[] {
+    return (this.db.prepare(`SELECT * FROM inference_grants WHERE habitat_id = ? ORDER BY created_at DESC`).all(habitatId) as GrantRow[]).map(rowToGrant);
+  }
+
+  /** Reserve `usd` against an active, unexpired grant for this provider, atomically. */
+  reserveInference(habitatId: string, providerId: string, usd: number, turnId: string | null): EgressReservation | undefined {
+    const micros = Math.round(usd * 1e6);
+    const at = this.iso();
+    return this.db.transaction(() => {
+      const g = this.db
+        .prepare(
+          `SELECT id FROM inference_grants WHERE habitat_id = ? AND provider_id = ? AND status = 'active' AND expires_at > ?
+             AND reserved_micros + spent_micros + ? <= max_micros ORDER BY created_at LIMIT 1`,
+        )
+        .get(habitatId, providerId, at, micros) as { id: string } | undefined;
+      if (!g) return undefined;
+      this.db.prepare(`UPDATE inference_grants SET reserved_micros = reserved_micros + ? WHERE habitat_id = ? AND id = ?`).run(micros, habitatId, g.id);
+      const usageId = `use_${randomUUID()}`;
+      this.db
+        .prepare(`INSERT INTO inference_usage (id, habitat_id, grant_id, turn_id, reserved_micros, status, created_at) VALUES (?, ?, ?, ?, ?, 'reserved', ?)`)
+        .run(usageId, habitatId, g.id, turnId, micros, at);
+      return EgressReservation.parse({ grantId: g.id, usageId, providerId, reservedUsd: micros / 1e6 });
+    })();
+  }
+
+  /**
+   * Settle one call. With a reported cost, release the reservation and record
+   * the spend. Without one, the charge is ambiguous and stays reserved.
+   */
+  settleInference(habitatId: string, usageId: string, usage: { inputTokens?: number; outputTokens?: number; costUsd?: number }): void {
+    const at = this.iso();
+    this.db.transaction(() => {
+      const u = this.db.prepare(`SELECT grant_id, reserved_micros, status FROM inference_usage WHERE habitat_id = ? AND id = ?`).get(habitatId, usageId) as
+        | { grant_id: string; reserved_micros: number; status: string }
+        | undefined;
+      if (!u || u.status !== 'reserved') return;
+      if (usage.costUsd === undefined) {
+        this.db
+          .prepare(`UPDATE inference_usage SET status = 'ambiguous', input_tokens = ?, output_tokens = ?, settled_at = ? WHERE habitat_id = ? AND id = ?`)
+          .run(usage.inputTokens ?? null, usage.outputTokens ?? null, at, habitatId, usageId);
+        return;
+      }
+      const cost = Math.round(usage.costUsd * 1e6);
+      this.db
+        .prepare(`UPDATE inference_usage SET status = 'settled', input_tokens = ?, output_tokens = ?, cost_micros = ?, settled_at = ? WHERE habitat_id = ? AND id = ?`)
+        .run(usage.inputTokens ?? null, usage.outputTokens ?? null, cost, at, habitatId, usageId);
+      // shortcut: a cost above the reservation is recorded in full; the CHECK caps the grant, so an overrun throws and is surfaced.
+      this.db
+        .prepare(`UPDATE inference_grants SET reserved_micros = reserved_micros - ?, spent_micros = spent_micros + ? WHERE habitat_id = ? AND id = ?`)
+        .run(u.reserved_micros, cost, habitatId, u.grant_id);
+    })();
+  }
+
   // --- habitat switching and reset ------------------------------------------
 
   setSessionHabitat(sessionId: string, habitatId: string): void {
@@ -398,7 +564,8 @@ export class Store {
 
   // --- organ cache -----------------------------------------------------------
 
-  organCache(organ: string): OrganCache {
+  /** Public-only cache shared across habitats (see PublicCache). */
+  publicCache(organ: string): PublicCache {
     const db = this.db;
     const iso = () => this.iso();
     const toEntry = <V>(r: { cache_key: string; value_json: string; stored_at: string }): CacheEntry<V> => ({
@@ -413,7 +580,13 @@ export class Store {
           .get(organ, key) as { cache_key: string; value_json: string; stored_at: string } | undefined;
         return r ? toEntry<V>(r) : undefined;
       },
-      put(key, value, searchText) {
+      put(key, value, searchText, provenance) {
+        const p = Provenance.parse(provenance);
+        if (p.dataOrigin !== 'public' || p.sensitivity !== 'public' || !DISPLAYABLE_RIGHTS.has(p.rights.status)) {
+          throw new Error(
+            `publicCache(${organ}) refuses ${p.dataOrigin}/${p.sensitivity}/${p.rights.status} data: only public, displayable results may be shared across habitats.`,
+          );
+        }
         db.prepare(
           `INSERT INTO organ_cache (organ, cache_key, value_json, search_text, stored_at) VALUES (?, ?, ?, ?, ?)
            ON CONFLICT(organ, cache_key) DO UPDATE SET value_json=excluded.value_json,
@@ -434,6 +607,68 @@ export class Store {
       },
     };
   }
+}
+
+/** Rights under which a public result may be shown to any habitat. */
+const DISPLAYABLE_RIGHTS = new Set(['public_domain', 'licensed', 'original']);
+
+interface ApprovalRow {
+  id: string;
+  habitat_id: string;
+  actor_id: string;
+  capability: string;
+  target: string;
+  payload_fingerprint: string;
+  payload_json: string;
+  status: string;
+  created_at: string;
+  expires_at: string;
+  approved_at: string | null;
+  consumed_at: string | null;
+}
+
+function rowToApproval(r: ApprovalRow): ApprovalRecord {
+  const { effect, payload } = JSON.parse(r.payload_json) as { effect: string; payload: unknown };
+  return ApprovalRecord.parse({
+    id: r.id,
+    habitatId: r.habitat_id,
+    capability: r.capability,
+    effect,
+    target: r.target,
+    payload,
+    payloadFingerprint: r.payload_fingerprint,
+    status: r.status,
+    createdAt: r.created_at,
+    expiresAt: r.expires_at,
+    approvedAt: r.approved_at,
+    consumedAt: r.consumed_at,
+  });
+}
+
+interface GrantRow {
+  id: string;
+  habitat_id: string;
+  provider_id: string;
+  max_micros: number;
+  reserved_micros: number;
+  spent_micros: number;
+  status: string;
+  created_at: string;
+  expires_at: string;
+}
+
+function rowToGrant(r: GrantRow): InferenceGrant {
+  return InferenceGrant.parse({
+    id: r.id,
+    habitatId: r.habitat_id,
+    providerId: r.provider_id,
+    maxCostUsd: r.max_micros / 1e6,
+    reservedUsd: r.reserved_micros / 1e6,
+    spentUsd: r.spent_micros / 1e6,
+    status: r.status,
+    createdAt: r.created_at,
+    expiresAt: r.expires_at,
+  });
 }
 
 interface EffectRow {

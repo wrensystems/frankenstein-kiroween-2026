@@ -37,6 +37,32 @@ export interface AppOptions {
   /** Built client directory to serve (production). */
   clientDir?: string;
   logger?: boolean;
+  /** Hosted mode only: the one public origin (e.g. https://frankenstein.example). Unset = loopback only. */
+  publicOrigin?: string;
+}
+
+const LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
+const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
+
+export const isLoopbackHost = (hostname: string) => LOOPBACK.has(hostname.toLowerCase());
+
+/** Returns a reason to refuse, or undefined when Host, Origin and fetch metadata are acceptable. */
+export function checkOrigin(req: FastifyRequest, publicOrigin?: string): string | undefined {
+  const host = req.headers.host ?? '';
+  let hostname: string;
+  try {
+    hostname = new URL(`http://${host}`).hostname;
+  } catch {
+    return 'Bad Host header.';
+  }
+  const expectedOrigin = publicOrigin ? new URL(publicOrigin).origin : `http://${host}`;
+  if (publicOrigin ? host !== new URL(publicOrigin).host : !isLoopbackHost(hostname)) return `Host ${host} is not served here.`;
+  if (SAFE_METHODS.has(req.method)) return undefined;
+  const origin = req.headers.origin;
+  if (origin !== undefined && origin !== expectedOrigin) return `Origin ${origin} may not change state here.`;
+  const site = req.headers['sec-fetch-site'];
+  if (site !== undefined && site !== 'same-origin' && site !== 'none') return `Cross-site request (${site}) refused.`;
+  return undefined;
 }
 
 export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
@@ -48,6 +74,9 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   // Same-origin session: an HttpOnly cookie maps to one habitat in the store.
   app.addHook('onRequest', async (req, reply) => {
     if (!req.url.startsWith('/api/')) return;
+    // Before any session work: refuse unexpected hosts (DNS rebinding) and cross-site state changes (CSRF).
+    const refusal = checkOrigin(req, opts.publicOrigin);
+    if (refusal) return reply.code(403).send({ error: 'forbidden_origin', message: refusal });
     const { store, defaultHabitatId } = opts.services;
     const existing = readCookie(req, SESSION_COOKIE);
     const habitat = existing ? store.sessionHabitat(existing) : undefined;

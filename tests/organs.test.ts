@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { Artifact, OrganFailure, OrganResult, type Organ } from '../src/shared/contracts';
 import { execute } from '../src/server/executor';
+import { payloadFingerprint } from '../src/server/fingerprint';
 import { Registry, discoverOrgans } from '../src/server/registry';
 import { openStore } from '../src/server/store';
 import { AIC_RECORDED_AT, host, offlineFetch, recordedFetch } from './helpers/recorded';
@@ -34,15 +35,61 @@ describe('organ registry contract', () => {
     expect(out).toMatchObject({ ok: false, failure: { state: 'timeout' } });
   });
 
-  describe('writes that time out', () => {
-    const write = (run: Organ<{ q: string }, unknown>['run'], result: z.ZodType = z.unknown()): Organ<{ q: string }, unknown> => ({
-      name: 'task.create', title: 'Tasks', description: 't', effect: 'write', args: z.object({ q: z.string() }), result,
-      allowedTargets: [], requiredGrants: [], dataClasses: [], timeoutMs: 20, artifactKinds: ['task'],
-      connection: () => ({ state: 'ready' }),
-      run,
+  const write = (run: Organ<{ q: string }, unknown>['run'], result: z.ZodType = z.unknown()): Organ<{ q: string }, unknown> => ({
+    name: 'task.create', title: 'Tasks', description: 't', effect: 'write', args: z.object({ q: z.string() }), result,
+    allowedTargets: ['tasks:test'], requiredGrants: [], dataClasses: [], timeoutMs: 20, artifactKinds: ['task'],
+    connection: () => ({ state: 'ready' }),
+    target: () => 'tasks:test/inbox',
+    run,
+  });
+  /** Store with the test habitat and an approved preview of exactly { q } for the test actor. */
+  function approvedStore(q = 'x', opts: { approve?: boolean; ttlMs?: number } = {}) {
+    const store = openStore(':memory:');
+    store.upsertHabitat({ id: 'hab_test', name: 'Test (fictional)', dataOrigin: 'fictional', city: 'Chicago', zone: 'America/Chicago', description: 't' });
+    const a = store.createApproval({
+      habitatId: 'hab_test', actorId: 'ses_test', capability: 'task.create', effect: 'write', target: 'tasks:test/inbox',
+      payload: { q }, payloadFingerprint: payloadFingerprint('task.create', 'tasks:test/inbox', { q }), ttlMs: opts.ttlMs ?? 60_000,
     });
+    if (opts.approve !== false) store.approve('hab_test', 'ses_test', a.id);
+    return store;
+  }
+
+  describe('write authorization', () => {
+    const ok = write(async (_args, ctx) => {
+      ran.push(ctx.host.approval?.target ?? 'none');
+      return { content: null, artifacts: [], provenance: { source: { name: 'Tasks' }, retrievedAt: new Date().toISOString(), rights: { status: 'owner', credit: 'Yours' }, sensitivity: 'personal', dataOrigin: 'fictional', execution: 'simulated' } };
+    });
+    let ran: string[] = [];
+    const run = (store: ReturnType<typeof openStore>, q = 'x') =>
+      execute({ registry: new Registry([ok]), store }, { capability: 'task.create', args: { q } }, host(new Date()));
+
+    it('refuses a write with no approval and never runs the organ', async () => {
+      ran = [];
+      const out = await run(approvedStore('x', { approve: false }));
+      expect(out).toMatchObject({ ok: false, failure: { state: 'permission_missing' } });
+      expect(ran).toEqual([]);
+    });
+
+    it('runs once with a matching approval, passing the approved target, then needs a new one', async () => {
+      ran = [];
+      const store = approvedStore('x');
+      expect((await run(store)).ok).toBe(true);
+      expect(ran).toEqual(['tasks:test/inbox']);
+      expect(await run(store)).toMatchObject({ ok: false, failure: { state: 'permission_missing' } });
+    });
+
+    it('refuses a changed payload, an expired approval and a disallowed target', async () => {
+      expect(await run(approvedStore('x'), 'y')).toMatchObject({ ok: false, failure: { state: 'permission_missing' } });
+      expect(await run(approvedStore('x', { ttlMs: -1 }))).toMatchObject({ ok: false, failure: { state: 'permission_missing' } });
+      const stray = { ...ok, target: () => 'tasks:other/inbox' };
+      const out = await execute({ registry: new Registry([stray]), store: approvedStore('x') }, { capability: 'task.create', args: { q: 'x' } }, host(new Date()));
+      expect(out).toMatchObject({ ok: false, failure: { state: 'permission_missing', message: expect.stringMatching(/may not write/) } });
+    });
+  });
+
+  describe('writes that time out', () => {
     const call = (o: Organ<{ q: string }, unknown>) =>
-      execute({ registry: new Registry([o]), store: openStore(':memory:') }, { capability: o.name, args: { q: 'x' } }, host(new Date()));
+      execute({ registry: new Registry([o]), store: approvedStore('x') }, { capability: o.name, args: { q: 'x' } }, host(new Date()));
 
     it('reports an uncertain effect, not a plain timeout, when the write never settles', async () => {
       const out = await call(write(() => new Promise(() => {})));
