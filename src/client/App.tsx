@@ -246,8 +246,11 @@ export function App() {
                   }
                 }}
                 onSettled={(id) => {
+                  // Focus on the leaving card would drop to the page; hand it to the message box instead.
+                  const here = document.activeElement;
+                  const lost = !here || here === document.body || !!here.closest('.invites');
                   background.settle(id);
-                  if (!document.activeElement || document.activeElement === document.body) inputRef.current?.focus();
+                  if (lost) window.setTimeout(() => inputRef.current?.focus(), 0);
                 }}
               />
             }

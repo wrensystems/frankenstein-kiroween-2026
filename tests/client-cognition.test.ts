@@ -192,8 +192,8 @@ describe('remembered details', () => {
   });
 
   it('counts reserved spend as spent when saying what is left', () => {
-    expect(remaining({ maxCostUsd: 2, spentUsd: 0.5, reservedUsd: 0.25 })).toBeCloseTo(1.25);
-    expect(remaining({ maxCostUsd: 1, spentUsd: 1, reservedUsd: 0.5 })).toBe(0);
+    expect(remaining({ max: 2, spent: 0.5, reserved: 0.25 })).toBeCloseTo(1.25);
+    expect(remaining({ max: 1, spent: 1, reserved: 0.5 })).toBe(0);
   });
 });
 

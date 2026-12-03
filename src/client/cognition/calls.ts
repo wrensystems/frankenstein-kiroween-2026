@@ -7,6 +7,7 @@ import {
   InferenceGrant,
   InvitationRecord,
   JobRecord,
+  ProviderBudget,
   QuietHours,
   RetrievalResult,
   StoredArtifact,
@@ -82,4 +83,5 @@ export const getQuietHours = () => call(ApiPaths.quietHours, QuietHours.nullable
 
 export const listArtifacts = () => call(ApiPaths.artifacts, z.object({ artifacts: z.array(StoredArtifact) }).parse);
 export const getArtifact = (artifactId: string) => call(id(ApiPaths.artifact, 'artifactId', artifactId), StoredArtifact.parse);
+export const getBudget = () => call(ApiPaths.inferenceBudget, ProviderBudget.parse);
 export const listGrants = () => call(ApiPaths.inferenceGrants, z.object({ grants: z.array(InferenceGrant) }).parse);
