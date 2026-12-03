@@ -1,0 +1,131 @@
+{
+  "schema": "frankenstein.connector-fixture/1",
+  "fixture": {
+    "id": "todoist.initialize.normal",
+    "service": "todoist",
+    "capability": "(discovery)",
+    "upstream": "initialize",
+    "scenario": "normal",
+    "data_origin": "fictional",
+    "execution": "simulated",
+    "synthetic_ids": true
+  },
+  "provenance": {
+    "sources": [
+      {
+        "url": "https://github.com/todoist/todoist-mcp",
+        "describes": "hosted MCP URL, Streamable HTTP, OAuth sign-in",
+        "retrieved": "2026-12-02"
+      },
+      {
+        "url": "https://developer.todoist.com/api/v1/",
+        "describes": "MCP 'Tool response format', OAuth scopes and token response, REST tasks, status codes",
+        "retrieved": "2026-12-02"
+      }
+    ],
+    "retrieved": "2026-12-02",
+    "transport": {
+      "name": "streamable-http",
+      "endpoint": "https://ai.todoist.net/mcp",
+      "session": "not documented for the hosted server (repo issue #239 mentions session disconnections)",
+      "auth": "Authorization: Bearer <OAuth access token>",
+      "status": "endpoint and transport documented; session behavior undocumented"
+    },
+    "documented_fields": [
+      "exchanges[0].request.body.method"
+    ],
+    "illustrative_fields": [
+      "exchanges[0].response.body.result (entire object)",
+      "exchanges[1]",
+      "client info",
+      "request ids",
+      "session header behavior (none shown)"
+    ],
+    "path_base": "exchanges[*]",
+    "values_note": "'documented' means the field name, type and meaning appear in the vendor material. Every value in this file is invented.",
+    "mcp_protocol_version": {
+      "value": "2025-03-26",
+      "status": "illustrative",
+      "note": "Neither vendor documents the protocolVersion string its server returns. 2025-03-26 is the first MCP revision with Streamable HTTP and structuredContent. Pin the real value at qualification from a recorded initialize."
+    },
+    "notes": [
+      "The source references protocol revision 2026-07-28 behavior (catalogue ttlMs/cacheScope hints on tools/list for clients on that revision). Negotiate for real at qualification."
+    ]
+  },
+  "exchanges": [
+    {
+      "request": {
+        "http": {
+          "method": "POST",
+          "url": "https://ai.todoist.net/mcp",
+          "headers": {
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream",
+            "Authorization": "Bearer <SYNTHETIC-ACCESS-TOKEN-NOT-A-CREDENTIAL>"
+          }
+        },
+        "body": {
+          "jsonrpc": "2.0",
+          "id": 1,
+          "method": "initialize",
+          "params": {
+            "protocolVersion": "2025-03-26",
+            "capabilities": {},
+            "clientInfo": {
+              "name": "frankenstein-fixture-client",
+              "version": "0.0.0-fixture"
+            }
+          }
+        }
+      },
+      "response": {
+        "http": {
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        },
+        "body": {
+          "jsonrpc": "2.0",
+          "id": 1,
+          "result": {
+            "protocolVersion": "2025-03-26",
+            "capabilities": {
+              "tools": {}
+            },
+            "serverInfo": {
+              "name": "todoist-fixture",
+              "version": "0.0.0-fixture"
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "http": {
+          "method": "POST",
+          "url": "https://ai.todoist.net/mcp",
+          "headers": {
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream",
+            "Authorization": "Bearer <SYNTHETIC-ACCESS-TOKEN-NOT-A-CREDENTIAL>"
+          }
+        },
+        "body": {
+          "jsonrpc": "2.0",
+          "method": "notifications/initialized"
+        }
+      },
+      "response": {
+        "http": {
+          "status": 202,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      },
+      "note": "Illustrative: standard MCP notification; status code not documented by vendor."
+    }
+  ]
+}

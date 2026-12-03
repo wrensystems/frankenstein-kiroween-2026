@@ -1,0 +1,447 @@
+{
+  "schema": "frankenstein.connector-fixture/1",
+  "fixture": {
+    "id": "todoist.tools-list.mapped-subset",
+    "service": "todoist",
+    "capability": "(discovery)",
+    "upstream": "tools/list",
+    "scenario": "normal",
+    "data_origin": "fictional",
+    "execution": "simulated",
+    "synthetic_ids": true
+  },
+  "provenance": {
+    "sources": [
+      {
+        "url": "https://github.com/todoist/todoist-mcp",
+        "describes": "hosted MCP URL, Streamable HTTP, OAuth sign-in",
+        "retrieved": "2026-12-02"
+      },
+      {
+        "url": "https://github.com/todoist/todoist-mcp/tree/8ec5cedbe59162a009f1a19513263e07d2ee5a6c/src",
+        "describes": "tool names, zod input/output schemas, annotations, failure semantics (commit dated 2026-12-02T20:24:33Z; the hosted server may run a different version)",
+        "retrieved": "2026-12-02"
+      }
+    ],
+    "retrieved": "2026-12-02",
+    "transport": {
+      "name": "streamable-http",
+      "endpoint": "https://ai.todoist.net/mcp",
+      "session": "not documented for the hosted server (repo issue #239 mentions session disconnections)",
+      "auth": "Authorization: Bearer <OAuth access token>",
+      "status": "endpoint and transport documented; session behavior undocumented"
+    },
+    "documented_fields": [
+      "tools[].name",
+      "tools[].inputSchema.properties and required (derived by hand from the zod schema at the cited commit)",
+      "tools[].annotations (from source)"
+    ],
+    "illustrative_fields": [
+      "the list is truncated to the two mapped tools; the real server lists many more (over 50 names in tool-names.ts)",
+      "tools[].title (omitted)",
+      "outputSchema is task-shaped only here; the real fetch-object union covers five object types",
+      "tool order"
+    ],
+    "path_base": "exchanges[*]",
+    "values_note": "'documented' means the field name, type and meaning appear in the vendor material. Every value in this file is invented.",
+    "mcp_protocol_version": {
+      "value": "2025-03-26",
+      "status": "illustrative",
+      "note": "Neither vendor documents the protocolVersion string its server returns. 2025-03-26 is the first MCP revision with Streamable HTTP and structuredContent. Pin the real value at qualification from a recorded initialize."
+    },
+    "notes": [
+      "Adapter allowlist: add-tasks (task.create) and fetch-object with type 'task' (task.get). Everything else must stay unused.",
+      "add-tasks is not idempotent (idempotentHint false): a blind retry can create a second task."
+    ]
+  },
+  "exchanges": [
+    {
+      "request": {
+        "http": {
+          "method": "POST",
+          "url": "https://ai.todoist.net/mcp",
+          "headers": {
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream",
+            "Authorization": "Bearer <SYNTHETIC-ACCESS-TOKEN-NOT-A-CREDENTIAL>"
+          }
+        },
+        "body": {
+          "jsonrpc": "2.0",
+          "id": 2,
+          "method": "tools/list",
+          "params": {}
+        }
+      },
+      "response": {
+        "http": {
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        },
+        "body": {
+          "jsonrpc": "2.0",
+          "id": 2,
+          "result": {
+            "tools": [
+              {
+                "name": "add-tasks",
+                "description": "Add one or more tasks to a project, section, or parent. Supports assignment to project collaborators.",
+                "inputSchema": {
+                  "type": "object",
+                  "properties": {
+                    "tasks": {
+                      "type": "array",
+                      "minItems": 1,
+                      "maxItems": 100,
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "content": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "description": {
+                            "type": "string"
+                          },
+                          "priority": {
+                            "type": "string",
+                            "enum": [
+                              "p1",
+                              "p2",
+                              "p3",
+                              "p4"
+                            ],
+                            "description": "p1 highest, p4 lowest and default; integers are not accepted"
+                          },
+                          "dueString": {
+                            "type": "string"
+                          },
+                          "deadlineDate": {
+                            "type": "string"
+                          },
+                          "duration": {
+                            "type": "string"
+                          },
+                          "labels": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "projectId": {
+                            "type": "string",
+                            "description": "project ID, or the text 'inbox'"
+                          },
+                          "sectionId": {
+                            "type": "string"
+                          },
+                          "parentId": {
+                            "type": "string"
+                          },
+                          "order": {
+                            "type": "number"
+                          },
+                          "responsibleUser": {
+                            "type": "string"
+                          },
+                          "isUncompletable": {
+                            "type": "boolean"
+                          }
+                        },
+                        "required": [
+                          "content"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "tasks"
+                  ]
+                },
+                "outputSchema": {
+                  "type": "object",
+                  "properties": {
+                    "tasks": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "content": {
+                            "type": "string"
+                          },
+                          "description": {
+                            "type": "string"
+                          },
+                          "dueDate": {
+                            "type": "string"
+                          },
+                          "recurring": {
+                            "type": [
+                              "boolean",
+                              "string"
+                            ]
+                          },
+                          "deadlineDate": {
+                            "type": "string"
+                          },
+                          "priority": {
+                            "type": "string",
+                            "enum": [
+                              "p1",
+                              "p2",
+                              "p3",
+                              "p4"
+                            ],
+                            "description": "p1 highest, p4 lowest and default; integers are not accepted"
+                          },
+                          "projectId": {
+                            "type": "string"
+                          },
+                          "sectionId": {
+                            "type": "string"
+                          },
+                          "parentId": {
+                            "type": "string"
+                          },
+                          "labels": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "duration": {
+                            "type": "string"
+                          },
+                          "responsibleUid": {
+                            "type": "string"
+                          },
+                          "isUncompletable": {
+                            "type": "boolean"
+                          },
+                          "assignedByUid": {
+                            "type": "string"
+                          },
+                          "isDeleted": {
+                            "type": "boolean"
+                          },
+                          "checked": {
+                            "type": "boolean"
+                          },
+                          "completedAt": {
+                            "type": "string"
+                          },
+                          "addedAt": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "content",
+                          "description",
+                          "recurring",
+                          "priority",
+                          "projectId",
+                          "checked"
+                        ]
+                      }
+                    },
+                    "totalCount": {
+                      "type": "number"
+                    },
+                    "failures": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "item": {
+                            "type": "string"
+                          },
+                          "error": {
+                            "type": "string"
+                          },
+                          "code": {
+                            "type": "string"
+                          },
+                          "retryAfterSeconds": {
+                            "type": "number",
+                            "minimum": 0
+                          }
+                        },
+                        "required": [
+                          "item",
+                          "error"
+                        ]
+                      }
+                    },
+                    "totalRequested": {
+                      "type": "number"
+                    },
+                    "successCount": {
+                      "type": "number"
+                    },
+                    "failureCount": {
+                      "type": "number"
+                    }
+                  },
+                  "required": [
+                    "tasks",
+                    "totalCount",
+                    "failures",
+                    "totalRequested",
+                    "successCount",
+                    "failureCount"
+                  ]
+                },
+                "annotations": {
+                  "readOnlyHint": false,
+                  "destructiveHint": false,
+                  "idempotentHint": false,
+                  "openWorldHint": true
+                }
+              },
+              {
+                "name": "fetch-object",
+                "description": "Fetch a single task, project, comment, section, or template by its ID.",
+                "inputSchema": {
+                  "type": "object",
+                  "properties": {
+                    "type": {
+                      "type": "string",
+                      "enum": [
+                        "task",
+                        "project",
+                        "comment",
+                        "section",
+                        "template"
+                      ]
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "includeChildren": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "id"
+                  ]
+                },
+                "outputSchema": {
+                  "type": "object",
+                  "properties": {
+                    "type": {
+                      "type": "string"
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "object": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "content": {
+                          "type": "string"
+                        },
+                        "description": {
+                          "type": "string"
+                        },
+                        "dueDate": {
+                          "type": "string"
+                        },
+                        "recurring": {
+                          "type": [
+                            "boolean",
+                            "string"
+                          ]
+                        },
+                        "deadlineDate": {
+                          "type": "string"
+                        },
+                        "priority": {
+                          "type": "string",
+                          "enum": [
+                            "p1",
+                            "p2",
+                            "p3",
+                            "p4"
+                          ],
+                          "description": "p1 highest, p4 lowest and default; integers are not accepted"
+                        },
+                        "projectId": {
+                          "type": "string"
+                        },
+                        "sectionId": {
+                          "type": "string"
+                        },
+                        "parentId": {
+                          "type": "string"
+                        },
+                        "labels": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "duration": {
+                          "type": "string"
+                        },
+                        "responsibleUid": {
+                          "type": "string"
+                        },
+                        "isUncompletable": {
+                          "type": "boolean"
+                        },
+                        "assignedByUid": {
+                          "type": "string"
+                        },
+                        "isDeleted": {
+                          "type": "boolean"
+                        },
+                        "checked": {
+                          "type": "boolean"
+                        },
+                        "completedAt": {
+                          "type": "string"
+                        },
+                        "addedAt": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "content",
+                        "description",
+                        "recurring",
+                        "priority",
+                        "projectId",
+                        "checked"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "id",
+                    "object"
+                  ]
+                },
+                "annotations": {
+                  "readOnlyHint": true,
+                  "destructiveHint": false,
+                  "idempotentHint": true
+                }
+              }
+            ]
+          }
+        }
+      }
+    }
+  ]
+}

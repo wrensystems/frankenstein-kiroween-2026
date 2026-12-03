@@ -1,0 +1,88 @@
+{
+  "schema": "frankenstein.connector-fixture/1",
+  "fixture": {
+    "id": "underself.error.expired-authorization.http-401",
+    "service": "underself",
+    "capability": "dream.list",
+    "upstream": "list_dreams",
+    "scenario": "expired-authorization",
+    "data_origin": "fictional",
+    "execution": "simulated",
+    "synthetic_ids": true
+  },
+  "provenance": {
+    "sources": [
+      {
+        "url": "https://underself.io/docs/connectors/any-mcp-client/",
+        "describes": "transport, auth, scopes, error sentences, retry rules",
+        "retrieved": "2026-12-02"
+      }
+    ],
+    "retrieved": "2026-12-02",
+    "transport": {
+      "name": "streamable-http",
+      "mode": "stateless, JSON responses; POST /mcp only (GET answers 405); no SSE stream, no Mcp-Session-Id",
+      "endpoint": "https://api.underself.io/mcp",
+      "auth": "Authorization: Bearer <OAuth access token or us_mcp_ connection key>",
+      "status": "documented"
+    },
+    "documented_fields": [
+      "exchanges[0].response.http.status 401 and WWW-Authenticate with resource_metadata (documented for a call without a token)",
+      "access token lifetime 15 minutes"
+    ],
+    "illustrative_fields": [
+      "exchanges[0].response.body",
+      "whether an EXPIRED (not missing) token gets this HTTP 401 or the tool-level sentence",
+      "exchanges[0].response.http.headers.Content-Type"
+    ],
+    "path_base": "exchanges[*]",
+    "values_note": "'documented' means the field name, type and meaning appear in the vendor material. Every value in this file is invented.",
+    "mcp_protocol_version": {
+      "value": "2025-03-26",
+      "status": "illustrative",
+      "note": "Neither vendor documents the protocolVersion string its server returns. 2025-03-26 is the first MCP revision with Streamable HTTP and structuredContent. Pin the real value at qualification from a recorded initialize."
+    },
+    "notes": [
+      "Adapter behavior to test: report connection state 'expired', refresh once with the rotated refresh token, then ask the person to reconnect."
+    ]
+  },
+  "exchanges": [
+    {
+      "request": {
+        "http": {
+          "method": "POST",
+          "url": "https://api.underself.io/mcp",
+          "headers": {
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream",
+            "Authorization": "Bearer <SYNTHETIC-ACCESS-TOKEN-NOT-A-CREDENTIAL>"
+          }
+        },
+        "body": {
+          "jsonrpc": "2.0",
+          "id": 3,
+          "method": "tools/call",
+          "params": {
+            "name": "list_dreams",
+            "arguments": {
+              "limit": 20
+            }
+          }
+        }
+      },
+      "response": {
+        "http": {
+          "status": 401,
+          "headers": {
+            "Content-Type": "application/json",
+            "WWW-Authenticate": "Bearer resource_metadata=\"https://api.underself.io/.well-known/oauth-protected-resource/mcp\""
+          }
+        },
+        "body": {
+          "error": "invalid_token",
+          "error_description": "The access token expired"
+        }
+      }
+    }
+  ]
+}
