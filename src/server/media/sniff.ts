@@ -66,33 +66,46 @@ export function stripMetadata(b: Uint8Array, s: Sniffed): Uint8Array {
 
 // --- JPEG -------------------------------------------------------------------
 
-/** Keep APP0 (JFIF), APP2 (ICC colour), APP14 (Adobe colour transform). Drop other APPn and comments. */
-const JPEG_KEEP_APP = new Set([0xe0, 0xe2, 0xee]);
+/** Keep what the picture needs to look right. Drop EXIF, XMP, IPTC, thumbnails, extra-picture indexes and comments. */
+function keepJpegSegment(marker: number, b: Uint8Array, at: number): boolean {
+  const id = (s: string) => ascii(b, at + 4, s.length) === s;
+  if (marker === 0xe0) return id('JFIF\0'); // JFXX (embedded thumbnail) and other APP0 are dropped
+  if (marker === 0xe2) return id('ICC_PROFILE\0'); // colour profile only; MPF and the rest are dropped
+  if (marker === 0xee) return id('Adobe'); // colour transform flag
+  if (marker >= 0xe0 && marker <= 0xef) return false; // every other APPn
+  return marker !== 0xfe; // comments out; tables, frame and scan headers stay
+}
+
+const isRestart = (m: number) => m >= 0xd0 && m <= 0xd7;
 
 function stripJpeg(b: Uint8Array): Uint8Array {
   const out: Uint8Array[] = [b.subarray(0, 2)];
   let i = 2;
-  while (i < b.length) {
+  while (i + 1 < b.length) {
     if (b[i] !== 0xff) throw new Error('bad marker');
-    let m = b[i + 1]!;
-    while (m === 0xff) m = b[++i + 1]!; // fill bytes
-    if (m === 0xda) {
-      out.push(b.subarray(i)); // scan data and everything after it, unchanged
-      return concat(out);
+    const m = b[i + 1]!;
+    if (m === 0xff) {
+      i++; // fill byte
+      continue;
     }
     if (m === 0xd9) {
+      // The first real end-of-image. Anything after it (motion-photo video, extra pictures, notes) is cut.
       out.push(b.subarray(i, i + 2));
       return concat(out);
     }
     const len = u16be(b, i + 2);
     if (len < 2 || i + 2 + len > b.length) throw new Error('bad segment');
-    const drop = (m >= 0xe0 && m <= 0xef && !JPEG_KEEP_APP.has(m)) || m === 0xfe;
-    if (!drop) out.push(b.subarray(i, i + 2 + len));
+    if (keepJpegSegment(m, b, i)) out.push(b.subarray(i, i + 2 + len));
     i += 2 + len;
+    if (m === 0xda) {
+      // Entropy-coded data runs to the next real marker. FF00 (stuffing) and RSTn are data, not markers.
+      const start = i;
+      while (i + 1 < b.length && !(b[i] === 0xff && b[i + 1] !== 0x00 && b[i + 1] !== 0xff && !isRestart(b[i + 1]!))) i++;
+      out.push(b.subarray(start, i));
+    }
   }
-  throw new Error('no scan');
+  throw new Error('no end of image');
 }
-
 function jpegSize(b: Uint8Array): { width: number; height: number } | undefined {
   let i = 2;
   while (i + 9 < b.length) {

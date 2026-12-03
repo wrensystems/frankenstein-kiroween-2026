@@ -174,7 +174,7 @@ const media: FastifyPluginAsync = async (app) => {
             payload: { mediaKind: 'audio', mime: sniffed.mime, ref, durationMs, alt },
             provenance: {
               ...base.provenance,
-              note: `Not transcribed. Stored as a pending transcription item; no speech-to-text has run. Held in server memory ${where}.`,
+              note: `Not transcribed. Stored as a pending transcription item; no speech-to-text has run. Metadata inside the audio file is kept as recorded. Held in server memory ${where}.`,
             },
           };
 

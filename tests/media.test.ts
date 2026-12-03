@@ -16,22 +16,29 @@ const be32 = (n: number) => [n >>> 24, (n >> 16) & 255, (n >> 8) & 255, n & 255]
 const le32 = (n: number) => [n & 255, (n >> 8) & 255, (n >> 16) & 255, n >>> 24];
 const contains = (hay: Uint8Array, needle: string) => Buffer.from(hay).includes(Buffer.from(needle));
 
-/** JPEG 3x2 with EXIF (APP1), a comment, an ICC profile (APP2) and a one-byte scan. */
-function jpeg(): Uint8Array {
+const SCAN = [0x12, 0xff, 0x00, 0x34, 0xff, 0xd0, 0x56]; // data with FF00 stuffing and a restart marker
+
+/** JPEG 3x2: EXIF, a comment, a JFIF header, a JFXX thumbnail, an ICC profile, an MPF index and a scan. */
+function jpeg(trailer = ''): Uint8Array {
   const exif = bytes('Exif\0\0', 'GPS-SECRET');
   const sof = [8, ...be16(2), ...be16(3), 1, 1, 0x11, 0];
+  const jfxx = bytes('JFXX\0', 0x10, 'THUMB-SECRET');
+  const icc = bytes('ICC_PROFILE\0', 'ICCDATA');
+  const mpf = bytes('MPF\0', 'EXTRA-PICTURE');
   return bytes(
     [0xff, 0xd8],
     [0xff, 0xe0, ...be16(16), ...bytes('JFIF\0'), 1, 1, 0, 0, 1, 0, 1, 0, 0],
+    [0xff, 0xe0, ...be16(jfxx.length + 2), jfxx],
     [0xff, 0xe1, ...be16(exif.length + 2), exif],
     [0xff, 0xfe, ...be16(2 + 7), 'comment'],
-    [0xff, 0xe2, ...be16(2 + 7), 'ICC_PRF'],
+    [0xff, 0xe2, ...be16(icc.length + 2), icc],
+    [0xff, 0xe2, ...be16(mpf.length + 2), mpf],
     [0xff, 0xc0, ...be16(sof.length + 2), sof],
-    [0xff, 0xda, ...be16(3), 0, 0x12, 0x34],
+    [0xff, 0xda, ...be16(3), 0, SCAN],
     [0xff, 0xd9],
+    trailer,
   );
 }
-
 function pngChunk(type: string, data: number[] | string): number[] {
   const d = typeof data === 'string' ? [...bytes(data)] : data;
   return [...be32(d.length), ...bytes(type), ...d, 0, 0, 0, 0]; // CRC not checked here
@@ -70,7 +77,7 @@ describe('sniff and strip', () => {
     const j = stripMetadata(jpeg(), sniff(jpeg())!);
     expect(contains(j, 'GPS-SECRET')).toBe(false);
     expect(contains(j, 'comment')).toBe(false);
-    expect(contains(j, 'ICC_PRF')).toBe(true);
+    expect(contains(j, 'ICCDATA')).toBe(true);
     expect(sniff(j)).toMatchObject({ width: 3, height: 2 });
 
     const p = stripMetadata(png(), sniff(png())!);
@@ -83,6 +90,24 @@ describe('sniff and strip', () => {
     expect(w[20]! & 0x0c).toBe(0);
     expect(new DataView(w.buffer, w.byteOffset).getUint32(4, true)).toBe(w.length - 8);
     expect(sniff(w)).toMatchObject({ mime: 'image/webp', width: 7, height: 3 });
+  });
+
+  it('cuts everything after the end of a JPEG and drops thumbnails and extra-picture indexes', () => {
+    const src = jpeg('SECRET-TRAILER');
+    const j = stripMetadata(src, sniff(src)!);
+    for (const gone of ['SECRET-TRAILER', 'THUMB-SECRET', 'EXTRA-PICTURE', 'GPS-SECRET']) expect(contains(j, gone), gone).toBe(false);
+    expect(contains(j, 'ICC_PROFILE')).toBe(true);
+    expect(contains(j, 'JFIF')).toBe(true);
+    // Image data is untouched, including FF00 stuffing and restart markers, and the file ends at its first real FFD9.
+    expect(Buffer.from(j).includes(Buffer.from([...SCAN, 0xff, 0xd9]))).toBe(true);
+    expect([...j.subarray(-2)]).toEqual([0xff, 0xd9]);
+    expect(sniff(j)).toMatchObject({ width: 3, height: 2 });
+  });
+
+  it('rejects a JPEG that never ends', () => {
+    const src = jpeg();
+    const noEnd = src.subarray(0, src.length - 2);
+    expect(() => stripMetadata(noEnd, sniff(src)!)).toThrow();
   });
 
   it('rejects a truncated structure instead of keeping it', () => {
@@ -172,6 +197,42 @@ describe('POST /api/media', () => {
     big.set(jpeg());
     const res = await app.inject({ method: 'POST', url: '/api/media', ...multipart({ mediaKind: 'still', capture: 'upload' }, { name: 'big.jpg', type: 'image/jpeg', data: big }) });
     expect(res.statusCode).toBe(413);
+    await app.close();
+  });
+
+  it('serves a picture without its trailer or hidden details', async () => {
+    const { app } = await makeApp();
+    const m = multipart({ mediaKind: 'still', capture: 'upload' }, { name: 'a.jpg', type: 'image/jpeg', data: jpeg('SECRET-TRAILER') });
+    const up = await app.inject({ method: 'POST', url: '/api/media', ...m });
+    expect(up.statusCode).toBe(201);
+    const cookie = String(up.headers['set-cookie']).split(';')[0]!;
+    const got = await app.inject({ method: 'GET', url: up.json().stored.artifact.payload.ref, headers: { cookie } });
+    for (const gone of ['SECRET-TRAILER', 'THUMB-SECRET', 'GPS-SECRET']) expect(contains(got.rawPayload, gone), gone).toBe(false);
+    await app.close();
+  });
+
+  it('does not serve one habitat\'s media to a session bound to another habitat', async () => {
+    const { app, store } = await makeApp();
+    const up = await app.inject({ method: 'POST', url: '/api/media', ...multipart({ mediaKind: 'still', capture: 'upload' }, { name: 'a.png', type: 'image/png', data: png() }) });
+    const cookie = String(up.headers['set-cookie']).split(';')[0]!;
+    const ref = up.json().stored.artifact.payload.ref as string;
+    const here = up.json().stored.habitatId as string;
+    const other = store.listHabitats().find((h) => h.id !== here && h.dataOrigin === 'fictional');
+    expect(other).toBeDefined();
+    const headers = { cookie, 'content-type': 'application/json' };
+    const switched = await app.inject({ method: 'POST', url: '/api/session/habitat', headers, payload: { habitatId: other!.id } });
+    expect(switched.statusCode).toBe(200);
+    expect((await app.inject({ method: 'GET', url: ref, headers: { cookie } })).statusCode).toBe(404);
+    // Back in the first habitat the same file is there again.
+    await app.inject({ method: 'POST', url: '/api/session/habitat', headers, payload: { habitatId: here } });
+    expect((await app.inject({ method: 'GET', url: ref, headers: { cookie } })).statusCode).toBe(200);
+    await app.close();
+  });
+
+  it('refuses an audio file whose declared type disagrees with its signature', async () => {
+    const { app } = await makeApp();
+    const res = await app.inject({ method: 'POST', url: '/api/media', ...multipart({ mediaKind: 'audio', capture: 'microphone' }, { name: 'a.ogg', type: 'audio/ogg', data: webm() }) });
+    expect(res.statusCode).toBe(415);
     await app.close();
   });
 

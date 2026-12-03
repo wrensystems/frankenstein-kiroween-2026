@@ -134,13 +134,16 @@ export function MicCapture({ send, onSent, onClose }: CaptureControlProps & { on
     const onHide = () => {
       if (stream.current) {
         release();
-        setMessage('The microphone was turned off because the page was hidden.');
+        setMessage('The microphone was turned off because you left this tab or page.');
         setPhase('idle');
       }
     };
+    const onVisibility = () => { if (document.hidden) onHide(); };
     window.addEventListener('pagehide', onHide);
+    document.addEventListener('visibilitychange', onVisibility);
     return () => {
       window.removeEventListener('pagehide', onHide);
+      document.removeEventListener('visibilitychange', onVisibility);
       release();
       abort.current?.abort();
     };
@@ -229,7 +232,7 @@ export function MicCapture({ send, onSent, onClose }: CaptureControlProps & { on
       onSent(stored);
       setHeld(undefined);
       setUrl(undefined);
-      setMessage('Sent. It is saved as a clip waiting for transcription. Nothing has been transcribed.');
+      setMessage('Sent. The clip is stored as you recorded it. No transcription has been requested.');
       setPhase('sent');
     } catch (e) {
       if (ac.signal.aborted) return;
@@ -244,7 +247,7 @@ export function MicCapture({ send, onSent, onClose }: CaptureControlProps & { on
   return (
     <section className="capture-section" aria-label="Microphone">
       <h3>Microphone</h3>
-      <p className="capture-hint">Asked for separately from the camera. Nothing is transcribed: the clip is only stored for later.</p>
+      <p className="capture-hint">Asked for separately from the camera. The microphone stays on until you close it or record a clip. No transcription is requested: the clip is only stored.</p>
 
       {phase === 'idle' || phase === 'sent' || phase === 'unavailable' ? (
         <button type="button" onClick={() => void open()}>{phase === 'unavailable' ? 'Try the microphone again' : 'Start microphone'}</button>

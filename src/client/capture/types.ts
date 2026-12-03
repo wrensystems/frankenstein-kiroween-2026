@@ -3,8 +3,8 @@ import type { StoredArtifact } from '../../shared/contracts';
 /**
  * Capture interface. Campaign 006 extends these types (a `screen` kind, a
  * transcription step) without rewriting the capture components: every
- * component takes a `send` function and a `signal` of what it may do, and
- * reports what it holds through `CaptureResult`.
+ * component takes a `send` function (`CaptureSend`) and reports what it holds
+ * through `CaptureResult`.
  */
 
 /** First build: a still image or a short audio clip. 006 adds `screen`. */

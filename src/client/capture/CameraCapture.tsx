@@ -89,13 +89,16 @@ export function CameraCapture({ send, onSent, onClose }: CaptureControlProps & {
     const onHide = () => {
       if (stream.current) {
         release();
-        setMessage('The camera was turned off because the page was hidden.');
+        setMessage('The camera was turned off because you left this tab or page.');
         setPhase('idle');
       }
     };
+    const onVisibility = () => { if (document.hidden) onHide(); };
     window.addEventListener('pagehide', onHide);
+    document.addEventListener('visibilitychange', onVisibility);
     return () => {
       window.removeEventListener('pagehide', onHide);
+      document.removeEventListener('visibilitychange', onVisibility);
       release();
       abort.current?.abort();
     };
