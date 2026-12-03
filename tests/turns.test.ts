@@ -8,6 +8,7 @@ import {
   TurnEvent,
   TurnRecord,
   type ClaimRecord,
+  type InferenceProvider,
   type Organ,
   type Recall,
   type RetrievalResult,
@@ -19,13 +20,14 @@ import motif from '../src/server/organs/sound/index';
 import { Registry } from '../src/server/registry';
 import { seedHabitats } from '../src/server/seed';
 import { openSpendLedger } from '../src/server/spend-ledger';
-import { openStore } from '../src/server/store';
+import { openStore, type Store } from '../src/server/store';
+import createRecall from '../src/server/memory/index';
 import { recordedFetch } from './helpers/recorded';
 
 const RECORDED = join(import.meta.dirname, 'recorded', 'openai');
 
 /** Replays one recorded file call by call; an unrecorded call fails the test. `hang` keeps the last call open until aborted. */
-function replay(file: string, opts: { from?: number; hang?: boolean } = {}) {
+function replay(file: string, opts: { from?: number; hang?: boolean; repeat?: boolean } = {}) {
   const rec = z.object({ illustrative: z.string(), retrievedAt: z.string(), calls: z.array(z.array(z.unknown())) }).parse(JSON.parse(readFileSync(join(RECORDED, file), 'utf8')));
   const bodies: Record<string, any>[] = [];
   let next = opts.from ?? 0;
@@ -33,7 +35,7 @@ function replay(file: string, opts: { from?: number; hang?: boolean } = {}) {
   const reachedHang = new Promise<void>((r) => (hanging = r));
   const transport: StreamTransport = async function* (body, signal) {
     bodies.push(JSON.parse(JSON.stringify(body)));
-    const events = rec.calls[next++];
+    const events = rec.calls[opts.repeat ? next : next++];
     if (!events) throw new Error(`unrecorded provider call #${next}`);
     for (const e of events) yield e;
     if (opts.hang) {
@@ -71,11 +73,12 @@ function claim(id: string, habitatId: string, text: string, flags: Partial<Claim
   };
 }
 
-async function mindApp(transport: StreamTransport, recall?: Recall) {
+async function mindApp(transport: StreamTransport, recallOf?: Recall | ((store: Store) => Recall), providerOverride?: InferenceProvider) {
   // Tests never touch the machine-wide spend ledger: each store gets its own in-memory one.
   const store = openStore(':memory:', undefined, { spend: openSpendLedger(':memory:') });
   const habitats = seedHabitats(store);
-  const provider = openAIResponsesProvider({ apiKey: 'test-key-never-sent', model: 'gpt-6.2-sol', instructions: INSTRUCTIONS, transport });
+  const provider = providerOverride ?? openAIResponsesProvider({ apiKey: 'test-key-never-sent', model: 'gpt-6.2-sol', instructions: INSTRUCTIONS, transport });
+  const recall = typeof recallOf === 'function' ? recallOf(store) : recallOf;
   const app = await buildApp({
     services: { store, registry: new Registry([motif, taskWrite]), provider, defaultHabitatId: habitats[0]!.id, now: () => new Date(), fetch: recordedFetch, recall },
   });
@@ -167,10 +170,10 @@ describe('live turn loop on recorded Responses streams', () => {
     expect(record.messages.at(-1)!.text).toBe('That blue looks almost black at the edges. I made a motif from it and prepared the task for you to approve; nothing is sent yet. Is it the colour or the place you want me to follow?');
     expect(record.toolCalls.map((c) => [c.capability, c.status])).toEqual([['sound.motif', 'completed'], ['task.create', 'failed']]);
 
-    // Spend: reported usage settles at the pinned price (reasoning counted as output, cached input discounted), nothing left reserved.
-    // (1800*2 + 210*10) + (600*2 + 1500*0.1 + 120*10) + (400*2 + 2000*0.1 + 90*10) = 10150 µ$ * 1.1 per 1e6 tokens
+    // Spend: reported usage settles at the pinned Standard price (reasoning counted as output, cached input discounted, no padding), nothing left reserved.
+    // (1800*2 + 210*10) + (600*2 + 1500*0.1 + 120*10) + (400*2 + 2000*0.1 + 90*10) = 10150 µ$ per 1e6 tokens
     const budget = ProviderBudget.parse((await app.inject({ method: 'GET', url: '/api/inference/budget' })).json());
-    expect(budget.spentUsd).toBeCloseTo(0.011165, 6);
+    expect(budget.spentUsd).toBeCloseTo(0.01015, 6);
     expect(budget.reservedUsd).toBe(0);
     await app.close();
   });
@@ -214,6 +217,65 @@ describe('live turn loop on recorded Responses streams', () => {
     expect(r.calls()).toBe(0);
     const budget = ProviderBudget.parse((await app.inject({ method: 'GET', url: '/api/inference/budget' })).json());
     expect(budget).toMatchObject({ account: 'openai', maxUsd: 10, reservedUsd: 9.999, spentUsd: 0 });
+    await app.close();
+  });
+});
+
+describe('replayed history and late usage', () => {
+  it('replays this session only, and nothing older than a forget or exclude, with the real recall', async () => {
+    const r = replay('motif-approval-answer.json', { from: 2, repeat: true });
+    const { app, store, habitats, post, grant } = await mindApp(r.transport, (s) => createRecall(s));
+    await grant();
+    const habitatId = habitats[0]!.id;
+    const said = (i: number) => JSON.stringify(r.bodies[i]!.input);
+    expect((await post('/api/turns', { text: 'I dreamed of the SAFFRONLANTERN and the COBALTKEY.' })).statusCode).toBe(200);
+    await post('/api/turns', { text: 'What else was in that dream?' });
+    expect(said(1)).toContain('SAFFRONLANTERN'); // conversation context kept within the session
+
+    // Another session of the same habitat does not get this session's words.
+    const other = await app.inject({ method: 'POST', url: '/api/turns', headers: { 'content-type': 'application/json' }, payload: JSON.stringify({ text: 'Hello there.' }) });
+    expect(other.statusCode).toBe(200);
+    expect(said(2)).not.toContain('SAFFRONLANTERN');
+
+    // The person remembers both, then excludes one from the model and forgets the other.
+    const mem = store.memory(habitatId);
+    const base = { source: { kind: 'turn' as const, id: 'turn_dream' }, author: { kind: 'person' as const, id: 'ses_test' }, observationClass: 'user_report' as const, domain: 'dreams', dataOrigin: 'fictional' as const, consentFutureUse: true };
+    const excluded = mem.add({ ...base, text: 'The dream had a SAFFRONLANTERN in it.' });
+    const forgotten = mem.add({ ...base, text: 'The dream had a COBALTKEY in it.' });
+    await new Promise((res) => setTimeout(res, 5));
+    mem.setFlags(excluded.id, { excludedFromModel: true });
+    mem.setStatus(forgotten.id, 'forgotten');
+    await new Promise((res) => setTimeout(res, 5));
+
+    await post('/api/turns', { text: 'Tell me about the dream with the lantern and the key. MARKTHREE' });
+    expect(said(3)).not.toMatch(/SAFFRONLANTERN|COBALTKEY/); // neither replayed history nor recall carries them
+    await post('/api/turns', { text: 'And now?' });
+    expect(said(4)).toContain('MARKTHREE'); // messages after the restriction replay again
+    expect(said(4)).not.toMatch(/SAFFRONLANTERN|COBALTKEY/);
+    await app.close();
+  });
+
+  it('settles usage the provider delivered even when Stop arrives first', async () => {
+    let reached: () => void = () => {};
+    const atHalf = new Promise<void>((res) => (reached = res));
+    const late: InferenceProvider = {
+      info: { id: 'openai-responses', label: 'Test live provider', kind: 'live', model: 'gpt-6.2-sol', modalities: ['text'], toolCalling: true, egress: true, budgetAccount: 'openai' },
+      maxCost: () => ({ ok: true, maxUsd: 0.05 }),
+      async *propose(_input, signal) {
+        yield { type: 'text', text: 'Half a ' };
+        reached();
+        await new Promise<void>((res) => signal.addEventListener('abort', () => res(), { once: true }));
+        yield { type: 'usage', inputTokens: 100, outputTokens: 10, costUsd: 0.0003 };
+      },
+    };
+    const { app, store, habitats, post, events, grant } = await mindApp(replay('cancel-mid-stream.json').transport, undefined, late);
+    await grant();
+    const pending = post('/api/turns', { text: 'Go on.' });
+    await atHalf;
+    const [running] = store.listTurnRecords(habitats[0]!.id).filter((t) => t.status === 'running');
+    expect((await post(`/api/turns/${running!.id}/cancel`)).statusCode).toBe(202);
+    expect(events((await pending).body).at(-1)).toMatchObject({ type: 'turn.cancelled' });
+    expect(store.providerBudget('openai')).toMatchObject({ spentUsd: 0.0003, reservedUsd: 0 });
     await app.close();
   });
 });

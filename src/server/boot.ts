@@ -48,7 +48,8 @@ export async function boot({ root, vite }: BootOptions) {
     throw new Error('No synthetic habitat found. Add one under fixtures/habitats/.');
   }
   const registry = discoverOrgans();
-  const provider = selectProvider();
+  // The repository root from main.ts's module path (never cwd), for the key-file containment check.
+  const provider = selectProvider(undefined, process.env, root);
   const interrupted = store.markInterruptedDispatches();
   // shortcut: hosted mode has no sign-in yet; it is for synthetic judge deployments only (006).
   const publicOrigin = process.env.FRANKENSTEIN_HOSTED === '1' ? process.env.FRANKENSTEIN_PUBLIC_ORIGIN : undefined;

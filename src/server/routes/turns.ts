@@ -15,6 +15,7 @@ import {
   type RetrievalResult,
   type StoredArtifact,
   type ToolDescription,
+  type TurnRecord,
 } from '../../shared/contracts';
 import { execute, requiresApproval, resolveTarget } from '../executor';
 import { payloadFingerprint } from '../fingerprint';
@@ -49,6 +50,8 @@ class TurnCancelled extends Error {}
 const turns: FastifyPluginAsync = async (app) => {
   /** Turns running in this process, so POST /api/turns/:turnId/cancel can stop them. */
   const running = new Map<string, { abort: AbortController; habitatId: string }>();
+  /** Turn IDs each session started in this process, newest last: the only turns an egress provider may see again. */
+  const sessionTurns = new Map<string, string[]>();
 
   app.post(ApiPaths.turns, async (req, reply) => {
     const parsed = TurnRequest.safeParse(req.body);
@@ -69,10 +72,11 @@ const turns: FastifyPluginAsync = async (app) => {
       if (!reply.raw.writableFinished) abort.abort(new TurnCancelled('The connection closed.'));
     });
 
-    // Prior conversation, oldest first. shortcut: whole messages only; claim-level consent applies to recall, not to replayed messages.
-    const items: InferenceItem[] = store
-      .listTurnRecords(habitatId, HISTORY_TURNS)
-      .flatMap((t) => t.messages.map((m): InferenceItem => ({ type: 'message', role: m.role, text: m.text })));
+    // Prior conversation, oldest first (read before this turn is recorded), filtered for egress by replayHistory.
+    const items: InferenceItem[] = replayHistory(app, habitatId, sessionTurns.get(req.sessionId));
+    const own = sessionTurns.get(req.sessionId) ?? [];
+    own.push(turnId);
+    sessionTurns.set(req.sessionId, own.slice(-HISTORY_TURNS));
 
     reply.hijack();
     reply.raw.writeHead(200, {
@@ -142,12 +146,13 @@ const turns: FastifyPluginAsync = async (app) => {
           let produced = false;
           try {
             for await (const rawStep of provider.propose({ ...input, egress }, abort.signal)) {
-              checkCancelled();
               const step = InferenceStep.parse(rawStep);
+              // Usage the provider already delivered settles even when the turn was just cancelled.
               if (step.type === 'usage') {
                 usage = { inputTokens: step.inputTokens, outputTokens: step.outputTokens, costUsd: step.costUsd };
                 continue;
               }
+              checkCancelled();
               produced = true;
               if (step.type === 'text') {
                 draft += step.text;
@@ -285,6 +290,39 @@ const turns: FastifyPluginAsync = async (app) => {
     return reply.code(202).send({ turnId: req.params.turnId });
   });
 };
+
+/**
+ * Earlier messages to replay. A provider that keeps data on the machine gets
+ * the habitat's last few turns. An egress provider gets only turns this
+ * session started in this process, and only messages newer than the habitat's
+ * latest forget, withdraw or exclude-from-model action: an old message may
+ * quote a claim the person has since taken back, and whole messages cannot be
+ * filtered claim by claim.
+ */
+export function replayHistory(app: FastifyInstance, habitatId: string, ownTurnIds: readonly string[] | undefined): InferenceItem[] {
+  const { store, provider } = app.frank;
+  const toItems = (t: TurnRecord, keep: (m: TurnRecord['messages'][number]) => boolean = () => true) =>
+    t.messages.filter(keep).map((m): InferenceItem => ({ type: 'message', role: m.role, text: m.text }));
+  const recent = store.listTurnRecords(habitatId, HISTORY_TURNS);
+  if (!provider.info.egress) return recent.flatMap((t) => toItems(t));
+  const own = new Set(ownTurnIds ?? []);
+  if (own.size === 0) return [];
+  const cutoff = latestRestriction(store, habitatId);
+  return recent.filter((t) => own.has(t.id)).flatMap((t) => toItems(t, (m) => cutoff === undefined || m.at > cutoff));
+}
+
+/**
+ * When this habitat last restricted a claim: forgotten, withdrawn or excluded
+ * from model use (updatedAt moves with each of those actions). shortcut: reads
+ * every claim row per turn; add an indexed store query if habitats grow large.
+ */
+function latestRestriction(store: FastifyInstance['frank']['store'], habitatId: string): string | undefined {
+  let latest: string | undefined;
+  for (const c of store.memory(habitatId).list({ limit: Number.MAX_SAFE_INTEGER })) {
+    if ((c.status === 'forgotten' || c.status === 'withdrawn' || c.excludedFromModel) && (!latest || c.updatedAt > latest)) latest = c.updatedAt;
+  }
+  return latest;
+}
 
 /** Ready organs only, with their effect, so the model can tell a lookup from a write. Chosen by readiness, never by words. */
 async function offeredTools(app: FastifyInstance): Promise<ToolDescription[]> {

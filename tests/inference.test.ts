@@ -1,11 +1,11 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { InferenceStep } from '../src/shared/contracts';
 import { fixtureProvider } from '../src/server/inference/fixture';
 import { ProviderError, fromStreamEvents, fromToolName, openAIResponsesProvider, toResponsesRequest, toToolName } from '../src/server/inference/openai-responses';
-import { readOpenAIKey, selectProvider } from '../src/server/inference';
+import { MODULE_REPO_ROOT, readOpenAIKey, selectProvider } from '../src/server/inference';
 import { MAX_INPUT_TOKENS, MODEL_PRICES, boundImageTokens, boundInputTokens, maxCallCost, reportedCost } from '../src/server/inference/pricing';
 
 const tools = [{ name: 'museum.find', title: 'Museum search', description: 'Find artworks', effect: 'read' as const, argsSchema: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] }, ready: true }];
@@ -42,10 +42,33 @@ describe('inference providers', () => {
   it('reads the key from a file outside the repository only, and never puts it in an error', () => {
     const outside = join(scratch, 'openai.key');
     writeFileSync(outside, 'sk-from-file\n');
-    expect(readOpenAIKey({ FRANKENSTEIN_OPENAI_KEY_FILE: outside }, process.cwd())).toBe('sk-from-file');
-    expect(() => readOpenAIKey({ FRANKENSTEIN_OPENAI_KEY_FILE: join(process.cwd(), 'openai.key') }, process.cwd())).toThrow(/outside the repository/);
-    expect(() => readOpenAIKey({ FRANKENSTEIN_OPENAI_KEY_FILE: join(scratch, 'missing.key') }, process.cwd())).toThrow(/could not be read/);
+    expect(readOpenAIKey({ FRANKENSTEIN_OPENAI_KEY_FILE: outside })).toBe('sk-from-file');
+    expect(() => readOpenAIKey({ FRANKENSTEIN_OPENAI_KEY_FILE: join(scratch, 'missing.key') })).toThrow(/could not be read/);
     expect(readOpenAIKey({ OPENAI_API_KEY: ' sk-env ', FRANKENSTEIN_OPENAI_KEY_FILE: outside })).toBe('sk-env');
+  });
+
+  it('takes the repository root from its module path, not the working directory', () => {
+    expect(JSON.parse(readFileSync(join(MODULE_REPO_ROOT, 'package.json'), 'utf8')).name).toBe('frankenstein');
+  });
+
+  it('refuses a key anywhere inside the real repository root, also from a subfolder start or through an outside link', () => {
+    // A stand-in repository, so the test writes no key-like file into the real one.
+    const repo = join(scratch, 'repo');
+    mkdirSync(join(repo, 'src', 'server'), { recursive: true });
+    mkdirSync(join(repo, 'secrets'), { recursive: true });
+    writeFileSync(join(repo, 'openai.key'), 'sk-inside\n');
+    writeFileSync(join(repo, 'secrets', 'openai.key'), 'sk-inside\n');
+    // A subfolder "start": the root is the repository, so a key beside the subfolder is still inside.
+    expect(() => readOpenAIKey({ FRANKENSTEIN_OPENAI_KEY_FILE: join(repo, 'openai.key') }, repo)).toThrow(/outside the repository/);
+    expect(() => readOpenAIKey({ FRANKENSTEIN_OPENAI_KEY_FILE: join(repo, 'src', 'server', '..', '..', 'openai.key') }, repo)).toThrow(/outside the repository/);
+    // An outside path that links into the repository (a junction on Windows, a directory symlink elsewhere).
+    const link = join(scratch, 'outside-link');
+    symlinkSync(join(repo, 'secrets'), link, 'junction');
+    expect(() => readOpenAIKey({ FRANKENSTEIN_OPENAI_KEY_FILE: join(link, 'openai.key') }, repo)).toThrow(/outside the repository/);
+    // A linked repository root is resolved too.
+    const rootLink = join(scratch, 'repo-link');
+    symlinkSync(repo, rootLink, 'junction');
+    expect(() => readOpenAIKey({ FRANKENSTEIN_OPENAI_KEY_FILE: join(repo, 'openai.key') }, rootLink)).toThrow(/outside the repository/);
   });
 
   it('maps conversation, an image, tool calls with replay state and results to the Responses request shape', () => {
@@ -88,8 +111,8 @@ describe('inference providers', () => {
       { type: 'text', text: 'That blue ' },
       { type: 'text', text: 'looks black.' },
       { type: 'tool_call', capability: 'museum.find', args: {}, providerState: { callId: 'call_p', reasoning: [{ type: 'reasoning', id: 'rs_1', encrypted_content: 'e' }] } },
-      // (100 * 2 + 50 * 10) / 1e6 * 1.1 = 0.00077; reasoning tokens are already inside output_tokens.
-      { type: 'usage', inputTokens: 100, outputTokens: 50, costUsd: 0.00077 },
+      // Standard price, no padding: (100 * 2 + 50 * 10) / 1e6 = 0.0007; reasoning tokens are already inside output_tokens.
+      { type: 'usage', inputTokens: 100, outputTokens: 50, costUsd: 0.0007 },
     ]);
   });
 
@@ -97,7 +120,7 @@ describe('inference providers', () => {
     const failed = fromStreamEvents(events([{ type: 'response.failed', response: { usage: { input_tokens: 10, output_tokens: 0 }, error: { code: 'server_error' } } }]), 'gpt-6.2-sol');
     const seen: InferenceStep[] = [];
     await expect((async () => { for await (const s of failed) seen.push(s); })()).rejects.toMatchObject({ retryable: true });
-    expect(seen).toEqual([{ type: 'usage', inputTokens: 10, outputTokens: 0, costUsd: 0.000022 }]);
+    expect(seen).toEqual([{ type: 'usage', inputTokens: 10, outputTokens: 0, costUsd: 0.00002 }]);
     const late = fromStreamEvents(events([{ type: 'response.output_text.delta', delta: 'hi' }, { type: 'error', code: 'oops' }]), 'gpt-6.2-sol');
     await expect(collect(late)).rejects.toBeInstanceOf(ProviderError);
     await expect(collect(fromStreamEvents(events([{ type: 'response.output_text.delta', delta: 'hi' }, { type: 'error', code: 'oops' }]), 'gpt-6.2-sol'))).rejects.toMatchObject({ retryable: false });
@@ -140,9 +163,11 @@ describe('conservative cost bound before dispatch', () => {
     expect(boundImageTokens('gpt-6.2-sol', 16_000, 16_000)).toBeUndefined();
   });
 
-  it('settles reported usage with cached input discounted', () => {
-    // plain 600 * 2 + cached 1500 * 0.1 + out 120 * 10 = 2550 -> * 1.1 / 1e6
-    expect(reportedCost('gpt-6.2-sol', { inputTokens: 2100, outputTokens: 120, cachedTokens: 1500 })).toBe(0.002805);
+  it('settles reported usage at Standard price with cached input discounted, padding only the reservation', () => {
+    // plain 600 * 2 + cached 1500 * 0.1 + out 120 * 10 = 2550 µ$ per 1e6 tokens, at 1.0
+    expect(reportedCost('gpt-6.2-sol', { inputTokens: 2100, outputTokens: 120, cachedTokens: 1500 })).toBe(0.00255);
+    // The bound for the same call stays padded: (2100 * 2.5 + 120 * 10) * 1.1 / 1e6
+    expect(maxCallCost('gpt-6.2-sol', 2100, 120)).toMatchObject({ maxUsd: 0.007095 });
   });
 
   it('refuses an unknown model, both when loading and when pricing', () => {

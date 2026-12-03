@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import { isAbsolute, relative, resolve } from 'node:path';
 import type { InferenceProvider } from '../../shared/contracts';
 import { fixtureProvider } from './fixture';
@@ -17,17 +17,32 @@ export const INSTRUCTIONS = [
 ].join(' ');
 
 /**
- * The OpenAI key: OPENAI_API_KEY, else the file named by
- * FRANKENSTEIN_OPENAI_KEY_FILE, which must lie outside the repository. The key
- * is returned to the caller only; it is never logged, echoed or stored.
+ * The repository root from this module's own path, never the working directory:
+ * src/server/inference in source, dist/server/assets in the build, three levels
+ * below the root either way. boot passes main.ts's root explicitly.
  */
-export function readOpenAIKey(env: NodeJS.ProcessEnv = process.env, repoRoot = process.cwd()): string {
+export const MODULE_REPO_ROOT = resolve(import.meta.dirname, '../../..');
+
+/**
+ * The OpenAI key: OPENAI_API_KEY, else the file named by
+ * FRANKENSTEIN_OPENAI_KEY_FILE, whose real path (symlinks and junctions
+ * resolved) must lie outside the real repository root. The key is returned to
+ * the caller only; it is never logged, echoed or stored.
+ */
+export function readOpenAIKey(env: NodeJS.ProcessEnv = process.env, repoRoot = MODULE_REPO_ROOT): string {
   const direct = env.OPENAI_API_KEY?.trim();
   if (direct) return direct;
   const file = env.FRANKENSTEIN_OPENAI_KEY_FILE?.trim();
   if (!file) throw new Error('openai inference needs OPENAI_API_KEY or FRANKENSTEIN_OPENAI_KEY_FILE.');
-  const path = resolve(file);
-  const rel = relative(resolve(repoRoot), path);
+  let path: string;
+  let root: string;
+  try {
+    path = realpathSync(resolve(file));
+    root = realpathSync(resolve(repoRoot));
+  } catch {
+    throw new Error('FRANKENSTEIN_OPENAI_KEY_FILE could not be read.');
+  }
+  const rel = relative(root, path);
   if (rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))) {
     throw new Error('FRANKENSTEIN_OPENAI_KEY_FILE must point outside the repository.');
   }
@@ -48,10 +63,14 @@ export function readOpenAIKey(env: NodeJS.ProcessEnv = process.env, repoRoot = p
  * Each call then also needs a per-habitat egress grant (POST /api/inference/grants)
  * and room in the global provider budget, which the turn loop reserves.
  */
-export function selectProvider(id = process.env.FRANKENSTEIN_INFERENCE ?? 'fixture', env: NodeJS.ProcessEnv = process.env): InferenceProvider {
+export function selectProvider(
+  id = process.env.FRANKENSTEIN_INFERENCE ?? 'fixture',
+  env: NodeJS.ProcessEnv = process.env,
+  repoRoot = MODULE_REPO_ROOT,
+): InferenceProvider {
   if (id === 'fixture') return fixtureProvider;
   if (id === 'openai') {
-    const apiKey = readOpenAIKey(env);
+    const apiKey = readOpenAIKey(env, repoRoot);
     const model = env.FRANKENSTEIN_OPENAI_MODEL?.trim() || DEFAULT_MODEL;
     if (!MODEL_PRICES[model]) throw new Error(`No pinned price for model "${model}". Pinned: ${Object.keys(MODEL_PRICES).join(', ')}.`);
     return openAIResponsesProvider({ apiKey, model, instructions: INSTRUCTIONS });

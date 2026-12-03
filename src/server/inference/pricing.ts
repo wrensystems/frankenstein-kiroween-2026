@@ -42,7 +42,12 @@ export const MODEL_PRICES: Readonly<Record<string, ModelPrice>> = {
 
 export const DEFAULT_MODEL = 'gpt-6.2-sol';
 
-/** Covers the provider's 10% regional-processing uplift; cached-input discounts are ignored in the bound. */
+/**
+ * Reservation padding only: the 10% regional-processing / FedRAMP uplift, so the
+ * bound holds on any endpoint. Settlement uses Standard prices at 1.0, because the
+ * SDK transport calls the normal endpoint. shortcut: no regional endpoint is
+ * configurable; settle at 1.1 there if one is ever added.
+ */
 export const PRICE_UPLIFT = 1.1;
 
 /** Hard cap on estimated input tokens per call; larger requests are refused, not trimmed silently. */
@@ -92,7 +97,7 @@ export interface ReportedUsage {
   cacheWriteTokens?: number;
 }
 
-/** Actual cost from reported usage at the pinned price (with the same uplift). */
+/** Actual cost from reported usage at the pinned Standard price (no padding). */
 export function reportedCost(model: string, usage: ReportedUsage, prices = MODEL_PRICES): number | undefined {
   const p = prices[model];
   if (!p) return undefined;
@@ -100,7 +105,7 @@ export function reportedCost(model: string, usage: ReportedUsage, prices = MODEL
   const writes = Math.min(usage.cacheWriteTokens ?? 0, usage.inputTokens - cached);
   const plain = usage.inputTokens - cached - writes;
   const input = plain * p.inputPerMTok + cached * (p.cachedInputPerMTok ?? p.inputPerMTok) + writes * (p.cacheWritePerMTok ?? p.inputPerMTok);
-  return ceilMicros(((input + usage.outputTokens * p.outputPerMTok) / 1e6) * PRICE_UPLIFT);
+  return ceilMicros((input + usage.outputTokens * p.outputPerMTok) / 1e6);
 }
 
 /** Round up to the next micro-dollar, ignoring float noise far below it (0.00077000000000000001 stays 0.00077). */
