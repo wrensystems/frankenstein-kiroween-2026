@@ -1,0 +1,33 @@
+.unknown-sheet {
+  display: grid;
+  gap: var(--space-3);
+  max-width: var(--encounter-width);
+  padding: var(--space-5);
+  background: var(--bg-raised);
+  border: var(--stitch-width) dashed var(--stitch);
+  border-radius: var(--radius-card);
+}
+.unknown-sheet__title {
+  font-size: var(--text-lg);
+}
+.unknown-sheet__says {
+  margin: 0;
+}
+.unknown-sheet__raw summary {
+  cursor: pointer;
+  min-height: var(--target-min);
+  display: flex;
+  align-items: center;
+  color: var(--accent-text);
+}
+.unknown-sheet__raw pre {
+  max-height: 20rem;
+  margin: 0;
+  padding: var(--space-3);
+  overflow: auto;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+  background: var(--bg-sunken);
+  border-radius: var(--radius-control);
+}

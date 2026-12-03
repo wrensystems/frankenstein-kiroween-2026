@@ -1,0 +1,252 @@
+/*
+ * Frankenstein design tokens: "the collector's worktable by lamplight".
+ *
+ * Layers of meaning:
+ *   1. Palette   --ink-*, --paper-*, --copper-*, --verdigris-*, --oxblood-*   (raw colour, never used directly in components)
+ *   2. Semantic  --bg, --text, --accent ...                                    (what components use; flips with the mode)
+ *   3. Type, space, shape, motion                                              (mode independent)
+ *
+ * Modes
+ *   - Light "paper": default.
+ *   - Dark "ink":    prefers-color-scheme: dark, or <html data-theme="dark">.
+ *   - Force light:   <html data-theme="light">.
+ *   - Motion:        prefers-reduced-motion: reduce zeroes every duration. <html data-motion="reduce"> does the same by choice.
+ *
+ * Fonts are not loaded here. The app entry imports the @fontsource packages
+ * (Spectral, Atkinson Hyperlegible Next). If they fail to load, the system
+ * fallbacks below keep the layout intact.
+ *
+ * Contrast (WCAG 2.2, computed from the hex values):
+ *   light  --text on --bg 15:1  | --text-muted on --bg 5.5:1 | --accent-text on --bg 5.0:1
+ *   dark   --text on --bg 15.8:1 | --text-muted on --bg 8.0:1 | --accent-text on --bg 8.5:1
+ *   Status colours and the primary button are 5.4:1 or better in both modes.
+ */
+
+:root {
+  /* ---------- 1. Palette ---------- */
+
+  /* Soot-dark ink: the table and the lettering. Warm, never blue-black. */
+  --ink-950: #0f0c0a;
+  --ink-900: #171210;
+  --ink-800: #211a16;
+  --ink-700: #2e251f;
+  --ink-600: #433830;
+  --ink-500: #6a5b4f;
+
+  /* Pale paper: exhibit cards, slightly yellowed, never white. */
+  --paper-50: #fbf6ea;
+  --paper-100: #f4ecda;
+  --paper-200: #eadfc6;
+  --paper-300: #d9cbab;
+  --paper-400: #b9a985;
+
+  /* Warm copper: the thread, the lamp, the one accent. */
+  --copper-300: #e3a078;
+  --copper-400: #d58a5c;
+  --copper-500: #b8693a;
+  --copper-600: #9a512a;
+  --copper-700: #7a3e1f;
+
+  /* Verdigris: copper that has aged. Used for "done" and "kept" only. */
+  --verdigris-300: #8fc4b0;
+  --verdigris-500: #3f7f6f;
+  --verdigris-700: #2b5a4e;
+
+  /* Oxblood: old thread. Used for failure and refusal only. */
+  --oxblood-300: #e0877e;
+  --oxblood-600: #8e2f2a;
+
+  /* Spark: one pale galvanic flash. Reserved for the moment of a discovery. */
+  --spark: #e6e58a;
+
+  /* ---------- 2. Semantic colour: light paper (default) ---------- */
+  color-scheme: light;
+
+  --bg: var(--paper-100);            /* the table, in paper mode */
+  --bg-raised: var(--paper-50);      /* exhibit card laid on the table */
+  --bg-sunken: var(--paper-200);     /* wells, inputs, folded-away work */
+  --bg-lamp: rgb(213 138 92 / 0.16); /* warm pool of lamplight, top of page */
+  --text: #1d1713;
+  --text-muted: var(--ink-500);
+  --text-inverse: var(--paper-50);
+  --line: var(--paper-300);          /* hairlines, card edges */
+  --line-strong: var(--ink-500);     /* controls, input borders (3:1 on --bg) */
+  --stitch: var(--copper-500);       /* decorative stitching */
+  --accent: var(--copper-600);       /* fills: primary button */
+  --accent-hover: var(--copper-700);
+  --accent-text: var(--copper-600);  /* copper as text or icon on --bg */
+  --on-accent: var(--paper-50);
+  --focus: var(--ink-900);           /* inner focus ring */
+  --focus-halo: var(--copper-400);   /* outer focus ring, so it shows on any surface */
+  --selection: rgb(184 105 58 / 0.28);
+
+  --status-done: var(--verdigris-700);
+  --status-working: var(--copper-600);
+  --status-waiting: var(--ink-500);
+  --status-failed: var(--oxblood-600);
+
+  /* Creature palette (see src/client/creature) */
+  --creature-body: var(--ink-900);
+  --creature-rim: var(--paper-200);
+  --creature-feature: var(--paper-100);
+  --creature-thread: var(--copper-500);
+
+  --shadow-card: 0 1px 0 rgb(29 23 19 / 0.06), 0 6px 18px -8px rgb(60 36 20 / 0.35);
+  --shadow-lifted: 0 2px 0 rgb(29 23 19 / 0.08), 0 14px 30px -10px rgb(60 36 20 / 0.45);
+  --grain-opacity: 0.35;
+
+  /* ---------- 3. Type ---------- */
+  --font-display: "Spectral", "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, serif;
+  --font-body: "Atkinson Hyperlegible Next", "Atkinson Hyperlegible", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-mono: ui-monospace, "Cascadia Mono", "SF Mono", Menlo, Consolas, monospace;
+
+  /* Fluid scale. Body never drops below 17px: dialogue is the product. */
+  --text-xs: 0.8125rem;                                      /* 13px: meta lines only, never body */
+  --text-sm: 0.9375rem;                                      /* 15px */
+  --text-base: clamp(1.0625rem, 1.02rem + 0.2vw, 1.1875rem); /* 17-19px */
+  --text-lg: clamp(1.25rem, 1.15rem + 0.5vw, 1.5rem);        /* exhibit subtitle */
+  --text-xl: clamp(1.625rem, 1.4rem + 1.1vw, 2.25rem);       /* exhibit title */
+  --text-2xl: clamp(2.25rem, 1.7rem + 2.6vw, 3.75rem);       /* arrival line */
+
+  --leading-tight: 1.15;
+  --leading-snug: 1.35;
+  --leading-body: 1.6;
+  --measure: 62ch;                                           /* dialogue line length */
+
+  --weight-body: 400;
+  --weight-strong: 700;
+  --weight-display: 500;
+
+  /* ---------- Space: 4px base ---------- */
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-5: 1.5rem;
+  --space-6: 2rem;
+  --space-7: 3rem;
+  --space-8: 4.5rem;
+  --space-9: 7rem;
+
+  --target-min: 2.75rem; /* 44px touch target */
+
+  /* ---------- Shape: slightly uneven, like hand-cut paper ---------- */
+  --radius-card: 3px 7px 4px 6px;
+  --radius-control: 6px;
+  --radius-pill: 999px;
+  --stitch-width: 1.5px;
+  --stitch-dash: 7px;
+  --stitch-gap: 5px;
+
+  /* ---------- Motion ---------- */
+  --dur-instant: 90ms;  /* press, toggle */
+  --dur-quick: 180ms;   /* hover, focus, chip change */
+  --dur-base: 320ms;    /* artifact arrives, panel folds */
+  --dur-slow: 640ms;    /* creature posture change */
+  --dur-breath: 5200ms; /* idle breathing cycle */
+  --dur-sew: 900ms;     /* a stitch line drawing itself */
+
+  --ease-settle: cubic-bezier(0.22, 0.8, 0.28, 1);   /* things arriving */
+  --ease-leave: cubic-bezier(0.5, 0, 0.75, 0.2);     /* things leaving */
+  --ease-breath: cubic-bezier(0.45, 0.05, 0.55, 0.95);
+  --ease-stitch: steps(8, end);                      /* hand-sewn, not smooth */
+
+  --motion-scale: 1; /* multiply any JS-driven distance by this; 0 when reduced */
+
+  /* ---------- Layout ---------- */
+  --encounter-width: 46rem;  /* the conversation column */
+  --exhibit-wide: 64rem;     /* art and sky may break out to this */
+  --gutter: clamp(1rem, 4vw, 2.5rem);
+  --z-raised: 10;
+  --z-overlay: 100;
+}
+
+/* ---------- Dark ink mode ---------- */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: var(--ink-900);
+    --bg-raised: var(--ink-800);
+    --bg-sunken: var(--ink-950);
+    --bg-lamp: rgb(213 138 92 / 0.12);
+    --text: var(--paper-100);
+    --text-muted: var(--paper-400);
+    --text-inverse: var(--ink-900);
+    --line: var(--ink-700);
+    --line-strong: var(--paper-400);
+    --stitch: var(--copper-400);
+    --accent: var(--copper-400);
+    --accent-hover: var(--copper-300);
+    --accent-text: var(--copper-300);
+    --on-accent: var(--ink-950);
+    --focus: var(--paper-50);
+    --focus-halo: var(--copper-400);
+    --selection: rgb(213 138 92 / 0.35);
+    --status-done: var(--verdigris-300);
+    --status-working: var(--copper-300);
+    --status-waiting: var(--paper-400);
+    --status-failed: var(--oxblood-300);
+    --creature-body: var(--ink-700);
+    --creature-rim: var(--paper-400);
+    --creature-feature: var(--paper-100);
+    --creature-thread: var(--copper-400);
+    --shadow-card: 0 1px 0 rgb(0 0 0 / 0.4), 0 8px 22px -8px rgb(0 0 0 / 0.7);
+    --shadow-lifted: 0 2px 0 rgb(0 0 0 / 0.4), 0 16px 34px -10px rgb(0 0 0 / 0.8);
+    --grain-opacity: 0.18;
+  }
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: var(--ink-900);
+  --bg-raised: var(--ink-800);
+  --bg-sunken: var(--ink-950);
+  --bg-lamp: rgb(213 138 92 / 0.12);
+  --text: var(--paper-100);
+  --text-muted: var(--paper-400);
+  --text-inverse: var(--ink-900);
+  --line: var(--ink-700);
+  --line-strong: var(--paper-400);
+  --stitch: var(--copper-400);
+  --accent: var(--copper-400);
+  --accent-hover: var(--copper-300);
+  --accent-text: var(--copper-300);
+  --on-accent: var(--ink-950);
+  --focus: var(--paper-50);
+  --focus-halo: var(--copper-400);
+  --selection: rgb(213 138 92 / 0.35);
+  --status-done: var(--verdigris-300);
+  --status-working: var(--copper-300);
+  --status-waiting: var(--paper-400);
+  --status-failed: var(--oxblood-300);
+  --creature-body: var(--ink-700);
+  --creature-rim: var(--paper-400);
+  --creature-feature: var(--paper-100);
+  --creature-thread: var(--copper-400);
+  --shadow-card: 0 1px 0 rgb(0 0 0 / 0.4), 0 8px 22px -8px rgb(0 0 0 / 0.7);
+  --shadow-lifted: 0 2px 0 rgb(0 0 0 / 0.4), 0 16px 34px -10px rgb(0 0 0 / 0.8);
+  --grain-opacity: 0.18;
+}
+
+/* ---------- Reduced motion: no durations, no breathing, no sewing ---------- */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --dur-instant: 0.01ms;
+    --dur-quick: 0.01ms;
+    --dur-base: 0.01ms;
+    --dur-slow: 0.01ms;
+    --dur-breath: 0.01ms;
+    --dur-sew: 0.01ms;
+    --motion-scale: 0;
+  }
+}
+
+:root[data-motion="reduce"] {
+  --dur-instant: 0.01ms;
+  --dur-quick: 0.01ms;
+  --dur-base: 0.01ms;
+  --dur-slow: 0.01ms;
+  --dur-breath: 0.01ms;
+  --dur-sew: 0.01ms;
+  --motion-scale: 0;
+}

@@ -1,197 +1,293 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import type { Failure, SessionInfo, StoredArtifact, TurnRecord, TurnRequest } from '../shared/contracts';
-import { fetchEncounter, fetchSession, listExhibits, resetHabitat, saveExhibit, selectHabitat, sendTurn, textArgument } from './api';
-import { ArtifactView } from './artifacts/registry';
-
-// Minimal foundation shell. The encounter UI belongs to the experience specialist.
-
-type Entry =
-  | { kind: 'person'; text: string }
-  | { kind: 'creature'; text: string }
-  | { kind: 'status'; text: string }
-  | { kind: 'failure'; failure: Failure }
-  | { kind: 'artifact'; stored: StoredArtifact };
-
-/** Rebuild transcript entries from persisted turns (no inference). */
-function replay(turns: TurnRecord[]): Entry[] {
-  return turns.flatMap((t) => {
-    const out: Entry[] = t.messages.map((m) => ({ kind: m.role === 'person' ? 'person' : 'creature', text: m.text }) as Entry);
-    for (const c of t.toolCalls) if (c.failure) out.push({ kind: 'failure', failure: c.failure });
-    for (const a of t.artifacts) out.push({ kind: 'artifact', stored: a });
-    return out;
-  });
-}
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { ExhibitSaveRequest, SessionInfo, StoredArtifact, TurnRequest } from '../shared/contracts';
+import { fetchSession, listExhibits, resetHabitat, saveExhibit, selectHabitat } from './api';
+import { approve, needsApproval, previewApproval } from './encounter/approvals';
+import { freeTextArg } from './encounter/tools';
+import { Encounter } from './encounter/Encounter';
+import { Arrival } from './encounter/Arrival';
+import { Composer, type QuickTool } from './encounter/Composer';
+import { Presence } from './encounter/Presence';
+import { ActionsContext, type EncounterActions } from './encounter/actions';
+import { posture, type Entry } from './encounter/state';
+import { useEncounter } from './encounter/useEncounter';
+import { HabitatSheet } from './habitat/HabitatSheet';
+import { Shelf, type ShelfStatus } from './shelf/Shelf';
+import { WhatCanWeDo } from './what-can-we-do/WhatCanWeDo';
+import '@fontsource/spectral/400.css';
+import '@fontsource/spectral/500.css';
+import '@fontsource/spectral/400-italic.css';
+import '@fontsource/atkinson-hyperlegible-next/400.css';
+import '@fontsource/atkinson-hyperlegible-next/700.css';
+import './theme/tokens.css';
+import './theme/base.css';
 
 export function App() {
   const [session, setSession] = useState<SessionInfo>();
   const [error, setError] = useState<string>();
+  const { state, run, stop, reopen, reload, notify, holdForApproval, setApproval } = useEncounter();
   const [draft, setDraft] = useState('');
-  const [entries, setEntries] = useState<Entry[]>([]);
-  const [picked, setPicked] = useState<string[]>([]);
-  const [busy, setBusy] = useState(false);
-  const abortRef = useRef<AbortController | null>(null);
-
+  const [focused, setFocused] = useState(false);
+  const [attachments, setAttachments] = useState<StoredArtifact[]>([]);
+  const [trayOpen, setTrayOpen] = useState(false);
+  const [sheet, setSheet] = useState<'none' | 'can' | 'shelf' | 'where'>('none');
   const [exhibits, setExhibits] = useState<StoredArtifact[]>([]);
-
-  const load = useCallback(async (s?: SessionInfo) => {
-    const info = s ?? (await fetchSession());
-    setSession(info);
-    setEntries(replay((await fetchEncounter()).turns));
-    setExhibits((await listExhibits()).exhibits);
-    setPicked([]);
-  }, []);
+  const [shelfStatus, setShelfStatus] = useState<ShelfStatus>('loading');
+  const [kept, setKept] = useState<ReadonlySet<string>>(new Set());
+  const [shelfNote, setShelfNote] = useState('');
+  const inputRef = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
-    load().catch((e: Error) => setError(e.message));
-  }, [load]);
+    fetchSession().then(setSession, (e: Error) => setError(e.message));
+  }, []);
 
-  const add = (e: Entry) => setEntries((list) => [...list, e]);
+  const loadShelf = useCallback(() => {
+    setShelfStatus('loading');
+    listExhibits().then(
+      (list) => {
+        setExhibits(list.exhibits);
+        setShelfStatus('ready');
+      },
+      () => setShelfStatus('unavailable'),
+    );
+  }, []);
+  useEffect(loadShelf, [loadShelf]);
 
-  async function run(turn: TurnRequest) {
-    const ac = new AbortController();
-    abortRef.current = ac;
-    setBusy(true);
-    add({ kind: 'person', text: turn.text });
-    try {
-      for await (const ev of sendTurn(turn, ac.signal)) {
-        if (ev.type === 'text') add({ kind: 'creature', text: ev.text });
-        else if (ev.type === 'tool.started') add({ kind: 'status', text: 'Looking…' });
-        else if (ev.type === 'tool.failed') add({ kind: 'failure', failure: ev.failure });
-        else if (ev.type === 'artifact') add({ kind: 'artifact', stored: ev.stored });
-        else if (ev.type === 'turn.failed') add({ kind: 'status', text: ev.message });
+  const organs = session?.organs ?? [];
+  const titles = useMemo(() => new Map(organs.map((o) => [o.name, o.title])), [organs]);
+  const titleOf = useCallback((capability: string) => titles.get(capability) ?? capability, [titles]);
+
+  /** Faculties that take exactly one line of text and are ready. */
+  const textTools = useMemo(
+    () =>
+      organs
+        .map((o) => ({ organ: o, arg: freeTextArg(o) }))
+        .filter((t): t is { organ: (typeof organs)[number]; arg: string } => !!t.arg && t.organ.connection.state === 'ready'),
+    [organs],
+  );
+  const artFinder = textTools.find((t) => t.organ.effect === 'read' && t.organ.artifactKinds.some((k) => k === 'image' || k === 'exhibit'));
+  const organByName = useMemo(() => new Map(organs.map((o) => [o.name, o])), [organs]);
+
+  /**
+   * Run one capability as an explicit control. A write or hand-off first becomes
+   * a preview the person must approve; everything else runs straight away.
+   * Returns true when something was started or held for approval.
+   */
+  const invoke = useCallback(
+    async (capability: string, args: unknown, text: string): Promise<boolean> => {
+      const request: TurnRequest = { text, evidenceIds: [], invoke: { capability, args } };
+      const organ = organByName.get(capability);
+      if (organ && needsApproval(organ)) {
+        try {
+          holdForApproval(await previewApproval(capability, args), request);
+          return true;
+        } catch (e) {
+          notify(`I could not prepare ${organ.title}: ${(e as Error).message}`);
+          return false;
+        }
       }
-      setDraft('');
-    } catch (e) {
-      add({ kind: 'status', text: ac.signal.aborted ? 'Stopped. Your draft is kept.' : `${(e as Error).message}. Your draft is kept.` });
-    } finally {
-      setBusy(false);
-      abortRef.current = null;
-    }
-  }
+      void run(request);
+      return true;
+    },
+    [organByName, run, holdForApproval, notify],
+  );
 
-  function submit(e: FormEvent) {
-    e.preventDefault();
-    const text = draft.trim();
-    if (text) void run({ text, evidenceIds: [] });
-  }
-
-  async function keepExhibit() {
-    const title = draft.trim() || 'Exhibit';
+  async function approveAndRun(entry: Extract<Entry, { kind: 'approval' }>) {
+    setApproval(entry.id, 'working');
     try {
-      const saved = await saveExhibit({ title, artifactIds: picked });
-      setExhibits((list) => [saved, ...list]);
-      setPicked([]);
+      await approve(entry.record.id);
     } catch (e) {
-      add({ kind: 'status', text: (e as Error).message });
+      setApproval(entry.id, 'failed', `${(e as Error).message}. Nothing was sent.`);
+      return;
+    }
+    setApproval(entry.id, 'approved');
+    await run(entry.request, { echo: false });
+  }
+
+  async function send(turn: TurnRequest, opts: { echo?: boolean; fromDraft?: boolean } = {}) {
+    const files = opts.fromDraft ? attachments : [];
+    const result = await run({ ...turn, evidenceIds: files.map((a) => a.artifact.id) }, { echo: opts.echo, attachments: files });
+    if (opts.fromDraft && result === 'ok') {
+      setDraft('');
+      setAttachments([]);
     }
   }
 
-  if (error) return <main className="encounter"><p role="alert">{error}</p></main>;
-  if (!session) return <main className="encounter"><p>Waking…</p></main>;
+  const actions: EncounterActions = useMemo(
+    () => ({
+      busy: state.busy,
+      keptIds: kept,
+      invoke: (capability, args, text) => void invoke(capability, args, text),
+      saveExhibit: async (req: ExhibitSaveRequest) => {
+        const stored = await saveExhibit(req);
+        setKept((k) => new Set([...k, ...req.artifactIds]));
+        setExhibits((list) => [stored, ...list]);
+        setShelfStatus('ready');
+        setShelfNote(`Kept: ${stored.artifact.title}.`);
+        return stored;
+      },
+    }),
+    [invoke, state.busy, kept],
+  );
 
-  const tools = session.organs
-    .map((o) => ({ organ: o, arg: textArgument(o.argsSchema) }))
-    .filter((t): t is { organ: typeof t.organ; arg: string } => !!t.arg && t.organ.connection.state === 'ready');
+  if (error)
+    return (
+      <main className="table table--plain">
+        <p role="alert" className="notice">
+          I cannot reach the server: {error}
+        </p>
+      </main>
+    );
+  if (!session)
+    return (
+      <main className="table table--plain">
+        <p role="status" className="marginalia">
+          Waking up&hellip;
+        </p>
+      </main>
+    );
+
+  const phase = posture(state, focused && draft.trim().length > 0);
+  const provider = state.provider ?? session.provider;
+  const quickTools: (QuickTool & { arg: string })[] =
+    provider.kind === 'fixture' ? textTools.map(({ organ, arg }) => ({ capability: organ.name, title: organ.title, description: organ.description, arg })) : [];
+
+  const retry = (entry: Extract<Entry, { kind: 'step' }>) => {
+    if (entry.retry) void run(entry.retry, { echo: false });
+  };
 
   return (
-    <main className="encounter">
-      <header className="encounter-header">
-        <h1>Frankenstein</h1>
-        <p className="habitat">
-          <label>
-            Habitat{' '}
-            <select value={session.habitat.id} disabled={busy} onChange={(e) => void selectHabitat(e.target.value).then(load)}>
-              {session.habitats.map((h) => (
-                <option key={h.id} value={h.id}>{h.name} · {h.city}</option>
-              ))}
-            </select>
-          </label>{' '}
-          <span className="badge">{session.habitat.dataOrigin}</span>{' '}
-          <button type="button" disabled={busy} onClick={() => { if (confirm(`Reset ${session.habitat.name}? This deletes its conversation and exhibits and restores its starting history.`)) void resetHabitat().then(() => load()); }}>
-            Reset habitat
-          </button>
-        </p>
-        <p className="provider">
-          <span className={`badge badge-${session.provider.kind}`}>{session.provider.label}</span>
-        </p>
-      </header>
+    <ActionsContext.Provider value={actions}>
+      <div className="table">
+        <a className="skip-link" href="#draft">
+          Skip to the message box
+        </a>
 
-      {exhibits.length ? (
-        <details className="exhibits">
-          <summary>Saved exhibits ({exhibits.length})</summary>
-          <ul>
-            {exhibits.map((x) => (
-              <li key={x.artifact.id}>
-                <ArtifactView stored={x} />
-                {x.artifact.kind === 'exhibit' ? (
-                  <ul>
-                    {x.artifact.payload.items.map((it, j) => (
-                      <li key={j}>
-                        {it.source.url ? <a href={it.source.url} target="_blank" rel="noreferrer">{it.title}</a> : it.title} · {it.source.name}
-                        {it.note ? ` · “${it.note}”` : ''}
-                      </li>
-                    ))}
-                  </ul>
-                ) : null}
-              </li>
-            ))}
-          </ul>
-        </details>
-      ) : null}
-
-      <ol className="transcript" aria-live="polite">
-        {entries.map((e, i) => (
-          <li key={i} className={`entry entry-${e.kind}`}>
-            {e.kind === 'artifact' ? (
-              <>
-                <ArtifactView stored={e.stored} />
-                {e.stored.artifact.kind === 'image' ? (
-                  <label>
-                    <input
-                      type="checkbox"
-                      checked={picked.includes(e.stored.artifact.id)}
-                      onChange={(ev) => setPicked((p) => (ev.target.checked ? [...p, e.stored.artifact.id] : p.filter((x) => x !== e.stored.artifact.id)))}
-                    />{' '}
-                    Add to exhibit
-                  </label>
-                ) : null}
-              </>
-            ) : e.kind === 'failure' ? (
-              <p role="alert">
-                {e.failure.message}
-                {e.failure.nextStep ? ` ${e.failure.nextStep}` : ''}
-              </p>
-            ) : (
-              <p>{e.text}</p>
-            )}
-          </li>
-        ))}
-      </ol>
-
-      <form className="composer" onSubmit={submit}>
-        <label htmlFor="draft">Message</label>
-        <textarea id="draft" value={draft} rows={2} onChange={(e) => setDraft(e.target.value)} maxLength={4000} />
-        <div className="controls">
-          <button type="submit" disabled={busy || !draft.trim()}>Send</button>
-          {tools.map(({ organ, arg }) => (
-            <button
-              key={organ.name}
-              type="button"
-              disabled={busy || !draft.trim()}
-              title={organ.description}
-              onClick={() => void run({ text: draft.trim(), evidenceIds: [], invoke: { capability: organ.name, args: { [arg]: draft.trim() } } })}
-            >
-              {organ.title}
+        <header className="mast">
+          <h1 className="mast__name">Frankenstein</h1>
+          <p className="mast__where">
+            <button type="button" className="mast__place" aria-haspopup="dialog" onClick={() => setSheet('where')}>
+              {session.habitat.name} <span aria-hidden="true">&middot;</span> {session.habitat.dataOrigin === 'fictional' ? 'fictional habitat' : `${session.habitat.dataOrigin} data`}
+              <span className="sr-only">. Change habitat or start over</span>
             </button>
-          ))}
-          {picked.length ? (
-            <button type="button" disabled={busy} onClick={() => void keepExhibit()} title="Uses the message box text as the exhibit title">
-              Save exhibit ({picked.length})
+          </p>
+          <nav className="mast__tools" aria-label="Tools">
+            <button type="button" className="btn btn--quiet" aria-haspopup="dialog" onClick={() => setSheet('can')}>
+              What can we do?
             </button>
-          ) : null}
-          {busy ? <button type="button" onClick={() => abortRef.current?.abort()}>Stop</button> : null}
+            <button type="button" className="btn btn--ghost" aria-haspopup="dialog" onClick={() => setSheet('shelf')}>
+              Kept{shelfStatus === 'ready' ? ` (${exhibits.length})` : ''}
+            </button>
+          </nav>
+        </header>
+
+        <main className="encounter" id="encounter">
+          <Presence phase={phase} provider={provider} />
+          <Encounter
+            entries={state.entries}
+            busy={state.busy}
+            titleOf={titleOf}
+            onStop={stop}
+            onRetry={retry}
+            onApprove={(entry) => void approveAndRun(entry)}
+            onDecline={(entry) => setApproval(entry.id, 'declined')}
+            arrival={
+              state.loaded ? (
+                <Arrival
+                  provider={provider}
+                  artFinder={artFinder?.organ}
+                  busy={state.busy}
+                  onTalk={() => inputRef.current?.focus()}
+                  onShow={() => setTrayOpen(true)}
+                  onFindArt={(text) => artFinder && void invoke(artFinder.organ.name, { [artFinder.arg]: text }, text)}
+                />
+              ) : (
+                <p role="status" className="marginalia">
+                  Looking back through what we have said&hellip;
+                </p>
+              )
+            }
+          />
+        </main>
+
+        <Composer
+          draft={draft}
+          onDraft={setDraft}
+          busy={state.busy}
+          onSend={() => void send({ text: draft.trim(), evidenceIds: [] }, { fromDraft: true })}
+          onStop={stop}
+          onFocusChange={setFocused}
+          attachments={attachments}
+          onAttach={(s) => setAttachments((list) => [...list, s])}
+          onDetach={(id) => setAttachments((list) => list.filter((a) => a.artifact.id !== id))}
+          quickTools={quickTools}
+          onQuickTool={(t) => {
+            const q = quickTools.find((x) => x.capability === t.capability);
+            if (!q) return;
+            const text = draft.trim();
+            if (needsApproval(organByName.get(q.capability) ?? { effect: 'read' })) {
+              // Held for approval: the words move into the exchange, so the box empties now.
+              void invoke(q.capability, { [q.arg]: text }, text).then((held) => held && setDraft(''));
+            } else {
+              void send({ text, evidenceIds: [], invoke: { capability: q.capability, args: { [q.arg]: text } } }, { fromDraft: true });
+            }
+          }}
+          inputRef={inputRef}
+          trayOpen={trayOpen}
+          onTray={setTrayOpen}
+        />
+
+        <div className="sr-only" role="status" aria-live="polite">
+          {state.announcement}
         </div>
-      </form>
-    </main>
+        <div className="sr-only" role="status" aria-live="polite">
+          {shelfNote}
+        </div>
+
+        <WhatCanWeDo
+          open={sheet === 'can'}
+          onClose={() => setSheet('none')}
+          organs={organs}
+          provider={provider}
+          observed={state.observed}
+          busy={state.busy}
+          ctx={{
+            zone: session.habitat.zone,
+            today: new Date().toLocaleDateString('sv-SE'),
+            now: new Date().toTimeString().slice(0, 5),
+          }}
+          onRun={(capability, args, text) => {
+            setSheet('none');
+            void invoke(capability, args, text);
+          }}
+        />
+        <HabitatSheet
+          open={sheet === 'where'}
+          onClose={() => setSheet('none')}
+          habitats={session.habitats}
+          current={session.habitat}
+          busy={state.busy}
+          onSelect={async (id) => {
+            setSession(await selectHabitat(id));
+            setAttachments([]);
+            setKept(new Set());
+            await Promise.all([reload(), loadShelf()]);
+          }}
+          onReset={async () => {
+            await resetHabitat();
+            setSession(await fetchSession());
+            setKept(new Set());
+            await Promise.all([reload(), loadShelf()]);
+          }}
+        />
+        <Shelf
+          open={sheet === 'shelf'}
+          onClose={() => setSheet('none')}
+          status={shelfStatus}
+          exhibits={exhibits}
+          onOpen={reopen}
+          onRetry={loadShelf}
+        />
+      </div>
+    </ActionsContext.Provider>
   );
 }
