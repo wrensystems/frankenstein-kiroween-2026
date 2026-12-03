@@ -1,6 +1,5 @@
 import { useId, useState, type FormEvent } from 'react';
 import type { OrganDescription, ProviderInfo } from '../../shared/contracts';
-import { CaptureEntry } from './capture';
 
 /**
  * The first thing a visitor meets, before anything has been said: an offer of
@@ -11,6 +10,7 @@ export function Arrival({
   artFinder,
   busy,
   onTalk,
+  onShow,
   onFindArt,
 }: {
   provider: ProviderInfo;
@@ -18,6 +18,7 @@ export function Arrival({
   artFinder?: OrganDescription;
   busy: boolean;
   onTalk(): void;
+  onShow(): void;
   onFindArt(text: string): void;
 }) {
   const id = useId();
@@ -41,11 +42,12 @@ export function Arrival({
             Talk with me
           </button>
         </li>
-        {CaptureEntry ? (
-          <li>
-            <p className="arrival__way-note">Show me something: use the camera, screen or upload buttons by the message box.</p>
-          </li>
-        ) : null}
+        <li>
+          <button type="button" className="btn btn--quiet" onClick={onShow}>
+            Show me something
+          </button>
+          <span className="arrival__way-note"> A picture, the camera or a sound. Nothing leaves until you press Send.</span>
+        </li>
         {artFinder ? (
           <li>
             <form className="arrival__find" onSubmit={submit}>

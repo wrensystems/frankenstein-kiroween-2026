@@ -42,6 +42,15 @@ export function hostOf(url?: string): string | undefined {
  */
 export function hostsOf(service?: string): string | undefined {
   if (!service) return undefined;
-  const hosts = [...new Set(service.split(/[,\s]+/).filter(Boolean).map((s) => hostOf(s) ?? s))];
+  // Only URLs count: an organ may add words after them, e.g. "https://x.io/mcp (simulated by fixtures)".
+  const hosts = [...new Set((service.match(/https?:\/\/[^\s,]+/g) ?? []).map((s) => hostOf(s) ?? s))];
   return hosts.length ? hosts.join(', ') : undefined;
+}
+
+/**
+ * True when the organ says, in its own connection text, that it answers from
+ * fixtures. A declared simulation is shown as such before any result exists.
+ */
+export function declaresSimulated(service?: string): boolean {
+  return !!service && /\bsimulated\b/i.test(service);
 }

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useReducer, useRef } from 'react';
-import type { StoredArtifact, TurnRequest } from '../../shared/contracts';
+import type { ApprovalRecord, StoredArtifact, TurnRequest } from '../../shared/contracts';
 import { fetchEncounter, sendTurn } from '../api';
 import { initialState, reduce } from './state';
 
@@ -66,6 +66,13 @@ export function useEncounter() {
 
   const stop = useCallback(() => abortRef.current?.abort(), []);
   const reopen = useCallback((stored: StoredArtifact) => dispatch({ type: 'reopen', stored }), []);
+  const notify = useCallback((text: string) => dispatch({ type: 'notice', text }), []);
+  const holdForApproval = useCallback((record: ApprovalRecord, request: TurnRequest) => dispatch({ type: 'approval', record, request }), []);
+  const setApproval = useCallback(
+    (id: string, status: 'pending' | 'working' | 'approved' | 'declined' | 'failed', error?: string) =>
+      dispatch({ type: 'approvalState', id, status, error }),
+    [],
+  );
 
-  return { state, run, stop, reopen, reload };
+  return { state, run, stop, reopen, reload, notify, holdForApproval, setApproval };
 }

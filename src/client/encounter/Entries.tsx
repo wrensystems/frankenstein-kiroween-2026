@@ -1,4 +1,5 @@
 import { Meta } from '../components/Meta';
+import { clock } from '../components/format';
 import type { Entry } from './state';
 
 type StepEntry = Extract<Entry, { kind: 'step' }>;
@@ -28,6 +29,74 @@ export function Notice({ text }: { text: string }) {
     <p className="notice marginalia" role="status">
       {text}
     </p>
+  );
+}
+
+type ApprovalEntry = Extract<Entry, { kind: 'approval' }>;
+
+const SHOW = (v: unknown) => (typeof v === 'string' ? v : JSON.stringify(v));
+
+/**
+ * A write or hand-off, held until the person says yes. It shows what the server
+ * will send and where, exactly as it will be sent. Nothing has happened yet.
+ */
+export function ApprovalCard({
+  entry,
+  title,
+  onApprove,
+  onDecline,
+}: {
+  entry: ApprovalEntry;
+  title: string;
+  onApprove(): void;
+  onDecline(): void;
+}) {
+  const { record, status } = entry;
+  const payload = record.payload && typeof record.payload === 'object' ? Object.entries(record.payload as Record<string, unknown>) : [];
+  const verb = record.effect === 'delegate' ? 'hand this to' : 'write this to';
+  const open = status === 'pending' || status === 'working' || status === 'failed';
+  return (
+    <section className="approval" aria-label={`Approval: ${title}`}>
+      <p className="approval__head">
+        <span className="chip" data-status={status === 'approved' ? 'done' : status === 'declined' ? 'declined' : status === 'failed' ? 'failed' : 'waiting'}>
+          {status === 'approved' ? 'Approved' : status === 'declined' ? 'Declined' : status === 'failed' ? 'Failed' : 'Needs your OK'}
+        </span>
+        <strong>{title}</strong>
+      </p>
+      <p className="approval__what">
+        I would {verb} <code>{record.target}</code>. Nothing has been sent yet.
+      </p>
+      {payload.length ? (
+        <dl className="approval__payload">
+          {payload.map(([k, v]) => (
+            <div key={k}>
+              <dt>{k}</dt>
+              <dd>{SHOW(v)}</dd>
+            </div>
+          ))}
+        </dl>
+      ) : null}
+      {open ? (
+        <>
+          <p className="approval__ttl">
+            This approval covers exactly this and lasts until <time dateTime={record.expiresAt}>{clock(record.expiresAt)}</time>
+          </p>
+          {entry.error ? (
+            <p role="alert" className="saveform__error">
+              {entry.error}
+            </p>
+          ) : null}
+          <div className="approval__row">
+            <button type="button" className="btn" onClick={onApprove} disabled={status === 'working'}>
+              {status === 'working' ? 'Approving\u2026' : 'Approve and do it'}
+            </button>
+            <button type="button" className="btn btn--ghost" onClick={onDecline} disabled={status === 'working'}>
+              Not now
+            </button>
+          </div>
+        </>
+      ) : null}
+    </section>
   );
 }
 

@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ExhibitSaveRequest, SessionInfo, StoredArtifact, TurnRequest } from '../shared/contracts';
-import { fetchSession, listExhibits, resetHabitat, saveExhibit, selectHabitat, textArgument } from './api';
+import { fetchSession, listExhibits, resetHabitat, saveExhibit, selectHabitat } from './api';
+import { approve, needsApproval, previewApproval } from './encounter/approvals';
+import { freeTextArg } from './encounter/tools';
 import { Encounter } from './encounter/Encounter';
 import { Arrival } from './encounter/Arrival';
 import { Composer, type QuickTool } from './encounter/Composer';
@@ -22,10 +24,11 @@ import './theme/base.css';
 export function App() {
   const [session, setSession] = useState<SessionInfo>();
   const [error, setError] = useState<string>();
-  const { state, run, stop, reopen, reload } = useEncounter();
+  const { state, run, stop, reopen, reload, notify, holdForApproval, setApproval } = useEncounter();
   const [draft, setDraft] = useState('');
   const [focused, setFocused] = useState(false);
   const [attachments, setAttachments] = useState<StoredArtifact[]>([]);
+  const [trayOpen, setTrayOpen] = useState(false);
   const [sheet, setSheet] = useState<'none' | 'can' | 'shelf' | 'where'>('none');
   const [exhibits, setExhibits] = useState<StoredArtifact[]>([]);
   const [shelfStatus, setShelfStatus] = useState<ShelfStatus>('loading');
@@ -57,11 +60,48 @@ export function App() {
   const textTools = useMemo(
     () =>
       organs
-        .map((o) => ({ organ: o, arg: textArgument(o.argsSchema) }))
+        .map((o) => ({ organ: o, arg: freeTextArg(o) }))
         .filter((t): t is { organ: (typeof organs)[number]; arg: string } => !!t.arg && t.organ.connection.state === 'ready'),
     [organs],
   );
-  const artFinder = textTools.find((t) => t.organ.artifactKinds.some((k) => k === 'image' || k === 'exhibit'));
+  const artFinder = textTools.find((t) => t.organ.effect === 'read' && t.organ.artifactKinds.some((k) => k === 'image' || k === 'exhibit'));
+  const organByName = useMemo(() => new Map(organs.map((o) => [o.name, o])), [organs]);
+
+  /**
+   * Run one capability as an explicit control. A write or hand-off first becomes
+   * a preview the person must approve; everything else runs straight away.
+   * Returns true when something was started or held for approval.
+   */
+  const invoke = useCallback(
+    async (capability: string, args: unknown, text: string): Promise<boolean> => {
+      const request: TurnRequest = { text, evidenceIds: [], invoke: { capability, args } };
+      const organ = organByName.get(capability);
+      if (organ && needsApproval(organ)) {
+        try {
+          holdForApproval(await previewApproval(capability, args), request);
+          return true;
+        } catch (e) {
+          notify(`I could not prepare ${organ.title}: ${(e as Error).message}`);
+          return false;
+        }
+      }
+      void run(request);
+      return true;
+    },
+    [organByName, run, holdForApproval, notify],
+  );
+
+  async function approveAndRun(entry: Extract<Entry, { kind: 'approval' }>) {
+    setApproval(entry.id, 'working');
+    try {
+      await approve(entry.record.id);
+    } catch (e) {
+      setApproval(entry.id, 'failed', `${(e as Error).message}. Nothing was sent.`);
+      return;
+    }
+    setApproval(entry.id, 'approved');
+    await run(entry.request, { echo: false });
+  }
 
   async function send(turn: TurnRequest, opts: { echo?: boolean; fromDraft?: boolean } = {}) {
     const files = opts.fromDraft ? attachments : [];
@@ -76,7 +116,7 @@ export function App() {
     () => ({
       busy: state.busy,
       keptIds: kept,
-      invoke: (capability, args, text) => void run({ text, evidenceIds: [], invoke: { capability, args } }),
+      invoke: (capability, args, text) => void invoke(capability, args, text),
       saveExhibit: async (req: ExhibitSaveRequest) => {
         const stored = await saveExhibit(req);
         setKept((k) => new Set([...k, ...req.artifactIds]));
@@ -86,7 +126,7 @@ export function App() {
         return stored;
       },
     }),
-    [run, state.busy, kept],
+    [invoke, state.busy, kept],
   );
 
   if (error)
@@ -148,6 +188,8 @@ export function App() {
             titleOf={titleOf}
             onStop={stop}
             onRetry={retry}
+            onApprove={(entry) => void approveAndRun(entry)}
+            onDecline={(entry) => setApproval(entry.id, 'declined')}
             arrival={
               state.loaded ? (
                 <Arrival
@@ -155,9 +197,8 @@ export function App() {
                   artFinder={artFinder?.organ}
                   busy={state.busy}
                   onTalk={() => inputRef.current?.focus()}
-                  onFindArt={(text) =>
-                    artFinder && void run({ text, evidenceIds: [], invoke: { capability: artFinder.organ.name, args: { [artFinder.arg]: text } } })
-                  }
+                  onShow={() => setTrayOpen(true)}
+                  onFindArt={(text) => artFinder && void invoke(artFinder.organ.name, { [artFinder.arg]: text }, text)}
                 />
               ) : (
                 <p role="status" className="marginalia">
@@ -181,9 +222,18 @@ export function App() {
           quickTools={quickTools}
           onQuickTool={(t) => {
             const q = quickTools.find((x) => x.capability === t.capability);
-            if (q) void send({ text: draft.trim(), evidenceIds: [], invoke: { capability: q.capability, args: { [q.arg]: draft.trim() } } }, { fromDraft: true });
+            if (!q) return;
+            const text = draft.trim();
+            if (needsApproval(organByName.get(q.capability) ?? { effect: 'read' })) {
+              // Held for approval: the words move into the exchange, so the box empties now.
+              void invoke(q.capability, { [q.arg]: text }, text).then((held) => held && setDraft(''));
+            } else {
+              void send({ text, evidenceIds: [], invoke: { capability: q.capability, args: { [q.arg]: text } } }, { fromDraft: true });
+            }
           }}
           inputRef={inputRef}
+          trayOpen={trayOpen}
+          onTray={setTrayOpen}
         />
 
         <div className="sr-only" role="status" aria-live="polite">
@@ -200,9 +250,14 @@ export function App() {
           provider={provider}
           observed={state.observed}
           busy={state.busy}
-          onTry={(capability, arg, text) => {
+          ctx={{
+            zone: session.habitat.zone,
+            today: new Date().toLocaleDateString('sv-SE'),
+            now: new Date().toTimeString().slice(0, 5),
+          }}
+          onRun={(capability, args, text) => {
             setSheet('none');
-            void run({ text, evidenceIds: [], invoke: { capability, args: { [arg]: text } } });
+            void invoke(capability, args, text);
           }}
         />
         <HabitatSheet

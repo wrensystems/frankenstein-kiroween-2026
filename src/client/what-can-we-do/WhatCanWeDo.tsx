@@ -1,8 +1,10 @@
 import { useId, useState, type FormEvent } from 'react';
 import type { DataClass, Effect, Execution, OrganDescription, ProviderInfo } from '../../shared/contracts';
-import { textArgument } from '../api';
 import { Sheet } from '../components/Sheet';
-import { EXECUTION, hostsOf } from '../components/format';
+import { EXECUTION, declaresSimulated, hostsOf } from '../components/format';
+import { needsApproval } from '../encounter/approvals';
+import { freeTextArg } from '../encounter/tools';
+import { ArgsForm, formable, type FormContext, type Schema } from './ArgsForm';
 import './what-can-we-do.css';
 
 const DATA: Record<DataClass, string> = {
@@ -15,35 +17,47 @@ const DATA: Record<DataClass, string> = {
 };
 
 const EFFECT: Record<Effect, string> = {
-  compute: 'Works things out here',
-  read: 'Looks things up',
-  write: 'Changes something in another app',
-  delegate: 'Hands a job to another app',
+  compute: 'Works things out here.',
+  read: 'Looks things up.',
+  write: 'Changes something in another app. Asks you first, showing exactly what it would send.',
+  delegate: 'Hands a job to another app. Asks you first, showing exactly what it would send.',
 };
 
 const CONNECTION = {
-  ready: { label: 'Ready', glyph: '\u2713', status: 'done' },
-  unlinked: { label: 'Not linked', glyph: '\u25cb', status: 'waiting' },
-  expired: { label: 'Needs signing in again', glyph: '\u2026', status: 'waiting' },
-  unavailable: { label: 'Unavailable', glyph: '\u2715', status: 'failed' },
+  ready: { label: 'Ready', status: 'done' },
+  unlinked: { label: 'Not linked', status: 'waiting' },
+  expired: { label: 'Needs signing in again', status: 'waiting' },
+  unavailable: { label: 'Unavailable', status: 'failed' },
 } as const;
 
+type Basis = 'seen' | 'declared' | 'expected';
+
 /**
- * How a faculty really runs. A result we have actually seen wins over a guess.
- * Without one: a service address means it talks to that service (live); no
+ * How a faculty really runs. A result we have actually seen wins. Next comes what
+ * the faculty declares about itself (a service text that says "simulated"). Last
+ * is an expectation: a service address means it talks to that service, no
  * address means it works here.
- * shortcut: the organ description carries no execution mode, so "simulated" only
- * shows once a simulated result has been seen. Ask foundation for a field if this should be known up front.
+ * shortcut: the organ description has no execution-mode field, so the declared
+ * case reads the service text. A field would replace the text match.
  */
-export function howItRuns(o: OrganDescription, observed?: Execution): { mode: Execution; detail: string; seen: boolean } {
+export function howItRuns(o: OrganDescription, observed?: Execution): { mode: Execution; detail: string; basis: Basis } {
+  const hosts = hostsOf(o.connection.service);
   if (observed) {
-    const hosts = hostsOf(o.connection.service);
-    return { mode: observed, detail: observed === 'live' && hosts ? hosts : EXECUTION[observed].plain, seen: true };
+    return { mode: observed, detail: observed === 'live' && hosts ? hosts : EXECUTION[observed].plain, basis: 'seen' };
+  }
+  if (declaresSimulated(o.connection.service)) {
+    return { mode: 'simulated', detail: `${hosts ?? 'the service'} is not contacted; answers come from fixtures`, basis: 'declared' };
   }
   return o.connection.service
-    ? { mode: 'live', detail: hostsOf(o.connection.service) ?? 'an outside service', seen: false }
-    : { mode: 'local', detail: 'no outside service', seen: false };
+    ? { mode: 'live', detail: hosts ?? 'an outside service', basis: 'expected' }
+    : { mode: 'local', detail: 'no outside service', basis: 'expected' };
 }
+
+const BASIS: Record<Basis, string> = {
+  seen: 'seen in a real result',
+  declared: 'declared by the faculty',
+  expected: 'expected',
+};
 
 function faculty(name: string): string {
   const f = name.split('.')[0] ?? name;
@@ -54,24 +68,28 @@ function Capability({
   organ,
   observed,
   busy,
-  onTry,
+  ctx,
+  onRun,
 }: {
   organ: OrganDescription;
   observed?: Execution;
   busy: boolean;
-  onTry(capability: string, arg: string, text: string): void;
+  ctx: FormContext;
+  onRun(capability: string, args: unknown, text: string): void;
 }) {
   const id = useId();
   const [text, setText] = useState('');
   const conn = CONNECTION[organ.connection.state];
-  const run = howItRuns(organ, organ.connection.state === 'ready' ? observed : undefined);
+  const ready = organ.connection.state === 'ready';
+  const run = howItRuns(organ, ready ? observed : undefined);
   const ex = EXECUTION[run.mode];
-  const arg = textArgument(organ.argsSchema);
-  const canTry = organ.connection.state === 'ready' && !!arg;
+  const arg = freeTextArg(organ);
+  const schema = organ.argsSchema as Schema;
+  const form = ready && !arg && formable(schema);
 
   function submit(e: FormEvent) {
     e.preventDefault();
-    if (text.trim() && arg) onTry(organ.name, arg, text.trim());
+    if (text.trim() && arg) onRun(organ.name, { [arg]: text.trim() }, text.trim());
   }
 
   return (
@@ -89,33 +107,39 @@ function Capability({
             <span aria-hidden="true">{ex.glyph}</span> {ex.label}
           </span>{' '}
           <span className="cap__detail">
-            {run.detail}
-            {run.seen ? ' (seen in a real result)' : ' (expected)'}
+            {run.detail} ({BASIS[run.basis]})
           </span>
         </li>
-        <li>{EFFECT[organ.effect]}.</li>
+        <li>{EFFECT[organ.effect]}</li>
         {organ.dataClasses.length ? <li>Sends out: {organ.dataClasses.map((d) => DATA[d]).join(', ')}.</li> : <li>Sends nothing out.</li>}
         {organ.requiredGrants.length ? <li>Needs your permission: {organ.requiredGrants.join(', ')}.</li> : null}
       </ul>
-      {organ.connection.state !== 'ready' && organ.connection.nextStep ? <p className="cap__next">Next step: {organ.connection.nextStep}</p> : null}
-      {canTry ? (
+      {!ready && organ.connection.nextStep ? <p className="cap__next">Next step: {organ.connection.nextStep}</p> : null}
+      {ready && arg ? (
         <form className="cap__try" onSubmit={submit}>
           <label htmlFor={`${id}-t`} className="sr-only">
             Try {organ.title}
           </label>
-          <input id={`${id}-t`} className="field" value={text} onChange={(e) => setText(e.target.value)} placeholder={`Try ${organ.title.toLowerCase()}\u2026`} maxLength={200} />
+          <input id={`${id}-t`} className="field" value={text} onChange={(e) => setText(e.target.value)} placeholder={`Try ${organ.title.toLowerCase()}\u2026`} maxLength={4000} />
           <button type="submit" className="btn" disabled={busy || !text.trim()}>
-            Try it
+            {needsApproval(organ) ? 'Preview it' : 'Try it'}
           </button>
         </form>
       ) : null}
+      {form ? (
+        <details className="cap__details">
+          <summary>Set the details</summary>
+          <ArgsForm schema={schema} ctx={ctx} busy={busy} submitLabel={needsApproval(organ) ? 'Preview it' : 'Try it'} onSubmit={(args) => onRun(organ.name, args, organ.title)} />
+        </details>
+      ) : null}
+      {ready && !arg && !form ? <p className="cap__note">It needs an ID from an earlier result, so there is nothing to type here. It runs when something I found points to it.</p> : null}
     </li>
   );
 }
 
 /**
- * "What can we do?": the registered faculties and their honest state, as the
- * server describes them. Nothing here is hard-coded per capability.
+ * "What can we do?": every registered faculty and its honest state, as the
+ * server describes it. Nothing here is hard-coded per capability.
  */
 export function WhatCanWeDo({
   open,
@@ -124,7 +148,8 @@ export function WhatCanWeDo({
   provider,
   observed,
   busy,
-  onTry,
+  ctx,
+  onRun,
 }: {
   open: boolean;
   onClose(): void;
@@ -132,7 +157,8 @@ export function WhatCanWeDo({
   provider: ProviderInfo;
   observed: Record<string, Execution>;
   busy: boolean;
-  onTry(capability: string, arg: string, text: string): void;
+  ctx: FormContext;
+  onRun(capability: string, args: unknown, text: string): void;
 }) {
   const groups = new Map<string, OrganDescription[]>();
   for (const o of organs) groups.set(faculty(o.name), [...(groups.get(faculty(o.name)) ?? []), o]);
@@ -146,13 +172,16 @@ export function WhatCanWeDo({
         {provider.label}.{' '}
         {provider.kind === 'fixture' ? 'No language model is connected in this build, so I cannot choose a faculty from your words. Choose one below and I will run it.' : null}
       </p>
+      <p className="wcwd__count">
+        {organs.length} {organs.length === 1 ? 'thing' : 'things'} I can do, in {groups.size} {groups.size === 1 ? 'faculty' : 'faculties'}.
+      </p>
       {organs.length === 0 ? <p>No faculties are registered.</p> : null}
       {[...groups.entries()].map(([name, list]) => (
         <section key={name} className="wcwd__group" aria-label={name}>
           <h3 className="wcwd__faculty">{name}</h3>
           <ul className="wcwd__list">
             {list.map((o) => (
-              <Capability key={o.name} organ={o} observed={observed[o.name]} busy={busy} onTry={onTry} />
+              <Capability key={o.name} organ={o} observed={observed[o.name]} busy={busy} ctx={ctx} onRun={onRun} />
             ))}
           </ul>
         </section>

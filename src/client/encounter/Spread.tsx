@@ -4,7 +4,10 @@ import { SaveForm } from '../components/SaveForm';
 import { OriginContext, useActions } from './actions';
 import { searchKey, type SpreadItem } from './state';
 
-/** The arguments of the call that produced these pictures, with its one search string changed. */
+/** "query" is a search; any other text argument is named as it is, e.g. "Change the seed". */
+const changeLabel = (key: string) => (key === 'query' ? 'Change the search' : `Change the ${key.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase()}`);
+
+/** The arguments of the call that produced these artifacts, with their one text argument changed. */
 function Refine({ capability, args, title }: { capability: string; args: unknown; title: string }) {
   const actions = useActions();
   const key = searchKey(args);
@@ -25,17 +28,17 @@ function Refine({ capability, args, title }: { capability: string; args: unknown
   if (!open) {
     return (
       <button type="button" className="btn btn--quiet" aria-expanded={false} onClick={() => setOpen(true)} disabled={actions.busy}>
-        Change the search
+        {changeLabel(key)}
       </button>
     );
   }
   return (
-    <form className="refine" onSubmit={submit} aria-label="Change the search">
-      <label htmlFor={`${id}-q`}>Look for something else with {title}</label>
+    <form className="refine" onSubmit={submit} aria-label={changeLabel(key)}>
+      <label htmlFor={`${id}-q`}>{changeLabel(key)} and run {title} again</label>
       <input id={`${id}-q`} className="field" value={value} onChange={(e) => setValue(e.target.value)} autoFocus maxLength={200} />
       <div className="saveform__row">
         <button type="submit" className="btn" disabled={!value.trim() || actions.busy}>
-          Look again
+          Run again
         </button>
         <button type="button" className="btn btn--ghost" onClick={() => setOpen(false)}>
           Cancel

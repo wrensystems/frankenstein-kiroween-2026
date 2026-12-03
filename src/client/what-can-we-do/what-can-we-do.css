@@ -30,8 +30,13 @@
   font-size: var(--text-base);
 }
 .cap__what,
-.cap__next {
+.cap__next,
+.cap__note {
   margin: 0;
+}
+.cap__note {
+  font-size: var(--text-sm);
+  color: var(--text-muted);
 }
 .cap__next {
   font-weight: var(--weight-strong);
@@ -46,6 +51,59 @@
 }
 .cap__detail {
   color: var(--text-muted);
+}
+.wcwd__count {
+  margin: 0 0 var(--space-5);
+  font-weight: var(--weight-strong);
+}
+.cap__details summary {
+  cursor: pointer;
+  min-height: var(--target-min);
+  display: flex;
+  align-items: center;
+  color: var(--accent-text);
+  font-weight: var(--weight-strong);
+}
+.argsform {
+  display: grid;
+  gap: var(--space-3);
+  margin-top: var(--space-2);
+}
+.argsform__field {
+  display: grid;
+  gap: var(--space-1);
+}
+.argsform label,
+.argsform legend {
+  font-size: var(--text-sm);
+  font-weight: var(--weight-strong);
+}
+.argsform__hint {
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+}
+.argsform__group {
+  display: grid;
+  gap: var(--space-3);
+  margin: 0;
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+}
+.argsform__choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
+}
+.argsform__choice {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--target-min);
+  font-weight: 400 !important;
+}
+.argsform .btn {
+  justify-self: start;
 }
 .cap__try {
   display: flex;

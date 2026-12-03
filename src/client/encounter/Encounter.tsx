@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, type ReactNode } from 'react';
-import { CreatureLine, Notice, PersonLine, Step } from './Entries';
+import { ApprovalCard, CreatureLine, Notice, PersonLine, Step } from './Entries';
 import { Spread } from './Spread';
 import { toBlocks, type Entry } from './state';
 
@@ -9,6 +9,8 @@ interface EncounterProps {
   titleOf(capability: string): string;
   onStop(): void;
   onRetry(entry: Extract<Entry, { kind: 'step' }>): void;
+  onApprove(entry: Extract<Entry, { kind: 'approval' }>): void;
+  onDecline(entry: Extract<Entry, { kind: 'approval' }>): void;
   /** Shown while the exchange is empty. */
   arrival: ReactNode;
 }
@@ -19,7 +21,7 @@ const reducedMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)'
  * The one continuing exchange. Newest at the bottom, like a letter being written.
  * New things scroll into view without moving keyboard focus.
  */
-export function Encounter({ entries, busy, titleOf, onStop, onRetry, arrival }: EncounterProps) {
+export function Encounter({ entries, busy, titleOf, onStop, onRetry, onApprove, onDecline, arrival }: EncounterProps) {
   const blocks = useMemo(() => toBlocks(entries), [entries]);
   const endRef = useRef<HTMLDivElement>(null);
   const seen = useRef(0);
@@ -47,6 +49,13 @@ export function Encounter({ entries, busy, titleOf, onStop, onRetry, arrival }: 
               <CreatureLine text={b.entry.text} />
             ) : b.entry.kind === 'notice' ? (
               <Notice text={b.entry.text} />
+            ) : b.entry.kind === 'approval' ? (
+              <ApprovalCard
+                entry={b.entry}
+                title={titleOf(b.entry.record.capability)}
+                onApprove={() => onApprove(b.entry as Extract<Entry, { kind: 'approval' }>)}
+                onDecline={() => onDecline(b.entry as Extract<Entry, { kind: 'approval' }>)}
+              />
             ) : (
               <Step
                 step={b.entry}

@@ -1,4 +1,5 @@
 import type {
+  ApprovalRecord,
   EncounterHistory,
   Execution,
   Failure,
@@ -28,6 +29,16 @@ export type Entry =
       failure?: Failure;
       /** The request to run again when a step failed. */
       retry?: TurnRequest;
+    }
+  | {
+      id: string;
+      kind: 'approval';
+      /** The server's exact preview of the write: target and payload as they will be sent. */
+      record: ApprovalRecord;
+      /** What the person said when they asked for it, and the request to run once approved. */
+      request: TurnRequest;
+      status: 'pending' | 'working' | 'approved' | 'declined' | 'failed';
+      error?: string;
     }
   | {
       id: string;
@@ -78,6 +89,9 @@ export type Action =
   | { type: 'reopen'; stored: StoredArtifact }
   | { type: 'ended' }
   | { type: 'clear' }
+  | { type: 'notice'; text: string }
+  | { type: 'approval'; record: ApprovalRecord; request: TurnRequest }
+  | { type: 'approvalState'; id: string; status: 'pending' | 'working' | 'approved' | 'declined' | 'failed'; error?: string }
   | { type: 'settle' };
 
 /** First string-valued argument of a call: the "search" a person can change. */
@@ -232,6 +246,24 @@ export function reduce(state: EncounterState, action: Action): EncounterState {
 
     case 'clear':
       return { ...initialState };
+
+    case 'notice':
+      return push(state, (id) => ({ id, kind: 'notice', text: action.text }), { announcement: action.text });
+
+    case 'approval': {
+      const said = push(state, (id) => ({ id, kind: 'person', text: action.request.text }));
+      return push(said, (id) => ({ id, kind: 'approval', record: action.record, request: action.request, status: 'pending' }), {
+        phase: 'waiting',
+        announcement: 'Waiting for your approval. Nothing has been sent.',
+      });
+    }
+
+    case 'approvalState':
+      return {
+        ...state,
+        phase: state.busy ? state.phase : action.status === 'pending' || action.status === 'working' ? 'waiting' : 'idle',
+        entries: state.entries.map((e) => (e.kind === 'approval' && e.id === action.id ? { ...e, status: action.status, error: action.error } : e)),
+      };
 
     case 'ended':
       return state.busy ? { ...state, busy: false, phase: state.phase === 'speaking' ? 'speaking' : 'idle' } : state;

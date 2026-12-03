@@ -95,7 +95,16 @@
   display: grid;
   align-content: center;
 }
+.exchange__list > li,
+.spread,
+.artifact {
+  min-width: 0;
+}
+.artifact {
+  overflow-wrap: anywhere;
+}
 .exchange__list {
+  grid-template-columns: minmax(0, 1fr);
   display: grid;
   gap: var(--space-5);
   margin: 0;
@@ -290,6 +299,187 @@ html {
   margin: 0;
   font-size: var(--text-sm);
   color: var(--text-muted);
+}
+
+/* ---------- Held for approval ---------- */
+
+.approval {
+  display: grid;
+  gap: var(--space-3);
+  max-width: var(--encounter-width);
+  padding: var(--space-5);
+  background: var(--bg-raised);
+  border: var(--stitch-width) dashed var(--stitch);
+  border-radius: var(--radius-card);
+}
+.approval p {
+  margin: 0;
+}
+.approval__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+}
+.approval__what code {
+  overflow-wrap: anywhere;
+}
+.approval__payload {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+  padding: var(--space-3) var(--space-4);
+  background: var(--bg-sunken);
+  border-radius: var(--radius-control);
+}
+.approval__payload div {
+  display: grid;
+  gap: 0.1rem;
+}
+.approval__payload dt {
+  font-size: var(--text-xs);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+.approval__payload dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.approval__ttl {
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+}
+.approval__row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+/* ---------- Other faculties' renderers: dressed as paper on the same table ----------
+ * The sky, sound, dream, task and media renderers and the capture tray ship their
+ * own structure and read these older custom properties. Map them to the tokens so
+ * they follow light and dark, and give their plain elements the table's materials. */
+
+:root {
+  --fk-ink: var(--text);
+  --fk-paper: var(--bg-raised);
+  --fk-accent: var(--accent-text);
+  --fk-muted: var(--text-muted);
+}
+
+.artifact {
+  display: grid;
+  gap: var(--space-3);
+  max-width: var(--exhibit-wide);
+  margin: 0;
+  padding: var(--space-5);
+  color: var(--text);
+  background: var(--bg-raised);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow-card);
+  animation: plate-arrive var(--dur-base) var(--ease-settle) both;
+}
+.artifact > h3,
+.artifact > header h3 {
+  font-size: var(--text-xl);
+}
+.artifact dl {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: var(--space-1) var(--space-4);
+  margin: 0;
+}
+.artifact dt {
+  color: var(--text-muted);
+}
+.artifact dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.artifact p {
+  margin: 0;
+}
+
+.provenance {
+  display: grid;
+  gap: var(--space-1);
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+}
+.provenance p {
+  margin: 0;
+  max-width: none;
+}
+.badge {
+  display: inline-block;
+  padding: 0 var(--space-2);
+  font-weight: var(--weight-strong);
+  border: 1.5px solid currentColor;
+  border-radius: var(--radius-pill);
+}
+.badge-simulated {
+  border-style: dashed;
+}
+
+input[type='range'],
+input[type='checkbox'],
+input[type='radio'],
+meter,
+progress {
+  accent-color: var(--accent);
+}
+
+/* Plain controls inside those renderers and the capture tray look like our buttons and fields. */
+.artifact button,
+.capture-panel button {
+  min-height: var(--target-min);
+  min-width: var(--target-min);
+  padding: var(--space-2) var(--space-4);
+  color: var(--text);
+  background: transparent;
+  border: 1.5px solid var(--line-strong);
+  border-radius: var(--radius-control);
+  font-weight: var(--weight-strong);
+  cursor: pointer;
+}
+.artifact button:hover,
+.capture-panel button:hover {
+  background: var(--bg-sunken);
+}
+.artifact input,
+.artifact select,
+.artifact textarea,
+.capture-panel input,
+.capture-panel select,
+.capture-panel textarea {
+  min-height: var(--target-min);
+  padding: var(--space-2) var(--space-3);
+  color: var(--text);
+  background: var(--bg-sunken);
+  border: 1.5px solid var(--line-strong);
+  border-radius: var(--radius-control);
+}
+.capture-panel label {
+  display: grid;
+  gap: var(--space-1);
+}
+.capture-section {
+  background: var(--bg-sunken);
+  border-color: var(--line) !important;
+}
+.capture-modes button[aria-pressed='true'] {
+  background: var(--bg-sunken);
+  border-style: dashed;
+}
+.composer--tray {
+  padding-bottom: var(--space-2);
+}
+.composer--tray .capture-panel {
+  max-height: 55dvh;
+  overflow: auto;
 }
 
 /* ---------- Narrow screens: the creature rides above the exchange ---------- */

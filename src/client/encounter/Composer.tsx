@@ -1,6 +1,6 @@
 import { useEffect, useRef, type KeyboardEvent, type RefObject } from 'react';
 import type { StoredArtifact } from '../../shared/contracts';
-import { CaptureEntry } from './capture';
+import { CaptureTray } from '../capture';
 
 export interface QuickTool {
   capability: string;
@@ -22,6 +22,9 @@ interface ComposerProps {
   quickTools: QuickTool[];
   onQuickTool(tool: QuickTool): void;
   inputRef: RefObject<HTMLTextAreaElement | null>;
+  /** The "Show me something" tray (picture, camera, microphone). */
+  trayOpen: boolean;
+  onTray(open: boolean): void;
 }
 
 /**
@@ -41,6 +44,8 @@ export function Composer({
   quickTools,
   onQuickTool,
   inputRef,
+  trayOpen: showTray,
+  onTray: setShowTray,
 }: ComposerProps) {
   const form = useRef<HTMLFormElement>(null);
   const bar = useRef<HTMLDivElement>(null);
@@ -71,6 +76,12 @@ export function Composer({
 
   return (
     <div className="composer-bar" ref={bar}>
+    {showTray ? (
+      // Outside the form so its buttons never submit the draft. Closing the tray unmounts it, which releases the camera and microphone.
+      <div id="capture-tray" className="composer composer--tray">
+        <CaptureTray onArtifact={(stored) => { onAttach(stored); setShowTray(false); }} />
+      </div>
+    ) : null}
     <form
       ref={form}
       id="composer"
@@ -113,7 +124,9 @@ export function Composer({
       />
 
       <div className="composer__row">
-        {CaptureEntry ? <CaptureEntry disabled={busy} onAttach={onAttach} /> : null}
+        <button type="button" className="btn btn--quiet" aria-expanded={showTray} aria-controls="capture-tray" onClick={() => setShowTray(!showTray)}>
+          Show me something
+        </button>
         <p id="composer-hint" className="composer__hint">
           Enter sends. Shift+Enter adds a line.{busy ? ' Esc stops.' : ''}
         </p>
