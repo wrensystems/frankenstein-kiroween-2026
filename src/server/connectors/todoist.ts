@@ -1,5 +1,6 @@
 import { z } from 'zod';
-import { EffectStatus, OrganFailure, type Artifact, type Connection, type Failure, type OrganContext, type OrganResult } from '../../shared/contracts';
+import { EffectStatus, OrganFailure, type Artifact, type Connection, type EffectRecord, type Failure, type OrganContext, type OrganResult, type ReconcileVerdict } from '../../shared/contracts';
+import { payloadFingerprint } from '../fingerprint';
 import { EffectHandle, blockedMessage, runEffect } from './effects';
 import { readFailure, writeFailure, type WriteFailure } from './errors';
 import { McpConnector, type CallResult, type OperationSpec } from './mcp';
@@ -42,7 +43,25 @@ export const TODOIST_OPERATIONS: OperationSpec[] = [
     missingNextStep: 'Reconnect Todoist with access to read tasks.',
     expected: { type: 'object', always: ['type', 'id'], properties: { type: { type: 'string', enum: ['task'] }, id: { type: 'string' } } },
   },
+  {
+    // Not an organ: the independent scoped read that reconciles an ambiguous task.create.
+    capability: 'task.find',
+    tool: 'find-tasks',
+    missingNextStep: 'Reconnect Todoist with access to read tasks; until then an unknown task create waits for you to check the project.',
+    expected: { type: 'object', always: ['projectId'], properties: { projectId: { type: 'string' }, limit: { type: 'integer' }, cursor: { type: 'string' } } },
+  },
 ];
+
+const FIND_PAGE = 50;
+/**
+ * A reconciled task must have been added between shortly before our dispatch (clock skew) and the
+ * end of the write's own timeout. shortcut: assumes the two clocks agree within a minute; an identical
+ * task made by hand inside that window would still be adopted. Upgrade with an effect marker the
+ * person approves in the payload.
+ */
+const ADDED_SKEW_MS = 60_000;
+const ADDED_LATE_MS = WRITE_MS + 60_000;
+const FIND_MAX_PAGES = 10;
 
 export const CreateArgs = z.object({
   content: z.string().trim().min(1).max(500),
@@ -64,13 +83,14 @@ type CreateContent = z.infer<typeof CreateContent>;
 type GetContent = z.infer<typeof GetContent>;
 type TaskView = z.infer<typeof TaskView>;
 
-const UpTask = z.looseObject({ id: z.string(), content: z.string(), description: z.string().default(''), projectId: z.string(), checked: z.boolean().default(false) });
+const UpTask = z.looseObject({ id: z.string(), content: z.string(), description: z.string().default(''), projectId: z.string(), checked: z.boolean().default(false), addedAt: z.string().optional() });
 const UpAdd = z.looseObject({
   tasks: z.array(UpTask),
   failures: z.array(z.looseObject({ item: z.string(), error: z.string(), code: z.string().optional(), retryAfterSeconds: z.number().optional() })).default([]),
   successCount: z.number().int(),
 });
 const UpFetch = z.looseObject({ type: z.string(), id: z.string(), object: UpTask });
+const UpFind = z.looseObject({ tasks: z.array(UpTask), nextCursor: z.string().optional(), hasMore: z.boolean().default(false) });
 
 /** The literal sentence add-tasks uses when Todoist did not say whether a task was created. */
 const UNREPORTED = /did not report whether this task was created/i;
@@ -188,6 +208,76 @@ export class TodoistAdapter {
   /** A failure whose meaning is known, so it is safe to say nothing was created. */
   private knownFailure(f: { error: string; code?: string; retryAfterSeconds?: number }): boolean {
     return f.retryAfterSeconds !== undefined || f.code === 'PROJECT_NOT_FOUND' || /not found|do not have access/i.test(f.error);
+  }
+
+  /**
+   * Reconcile one `unknown` task.create with an independent scoped read; never a write.
+   * The ledger keeps no task text, only the approved payload fingerprint, so each
+   * active task in the dedicated project is fingerprinted the way the executor
+   * fingerprinted the approval and compared. Exactly one match whose fields hold
+   * (dedicated project, still open) is adopted. Several matches, or a known
+   * remote ID that no longer reads back, need a person. No match is not proof of
+   * absence, because find-tasks lists only active tasks and the person may have
+   * completed it already, so that also needs a person.
+   */
+  async reconcile(effect: EffectRecord, ctx: OrganContext): Promise<ReconcileVerdict> {
+    const project = this.projectId();
+    const readAt = () => ctx.now().toISOString();
+    if (!project || effect.destination !== taskTarget(project)) {
+      return { status: 'needs_review', detail: { reason: 'the dedicated project changed since this task was approved', readAt: readAt() } };
+    }
+    const fingerprints = (t: { content: string; description: string }) => {
+      const variants = [{ content: t.content }, { content: t.content, description: t.description }];
+      if (t.description) variants.shift();
+      return variants.map((args) => payloadFingerprint('task.create', effect.destination, args));
+    };
+    if (effect.remoteId) {
+      const back = await this.readBack(effect.remoteId, ctx);
+      if (back.kind === 'failed') return { status: 'still_unknown', detail: { read: 'fetch-object', reason: back.reason.slice(0, 200) } };
+      if (back.kind === 'not_found') return { status: 'needs_review', detail: { read: 'fetch-object', remoteId: effect.remoteId, found: false, readAt: readAt() } };
+      const same = fingerprints(back.task).includes(effect.payloadFingerprint) && !back.task.checked;
+      return same
+        ? { status: 'confirmed', remoteId: back.task.id, detail: { read: 'fetch-object', compared: ['payloadFingerprint', 'projectId', 'checked'], readAt: readAt() } }
+        : { status: 'needs_review', detail: { read: 'fetch-object', remoteId: back.task.id, matched: false, readAt: readAt() } };
+    }
+    try {
+      await this.connector.require('task.find', ctx.signal);
+    } catch {
+      return { status: 'still_unknown', detail: { read: 'find-tasks', reason: 'find-tasks is not available' } };
+    }
+    const matches: z.infer<typeof UpTask>[] = [];
+    let cursor: string | undefined;
+    let seen = 0;
+    for (let page = 0; page < FIND_MAX_PAGES; page++) {
+      let res: CallResult;
+      try {
+        res = await this.connector.call('task.find', { projectId: project, limit: FIND_PAGE, ...(cursor ? { cursor } : {}) }, { signal: ctx.signal, timeoutMs: READ_MS });
+      } catch (err) {
+        return { status: 'still_unknown', detail: { read: 'find-tasks', reason: (err as Error).message.slice(0, 200) } };
+      }
+      const up = UpFind.safeParse(res.structured);
+      if (res.isError || !up.success) return { status: 'still_unknown', detail: { read: 'find-tasks', reason: res.text?.slice(0, 200) || 'unrecognised answer' } };
+      seen += up.data.tasks.length;
+      for (const t of up.data.tasks) if (t.projectId === project && fingerprints(t).includes(effect.payloadFingerprint)) matches.push(t);
+      if (!up.data.hasMore || !up.data.nextCursor) break;
+      cursor = up.data.nextCursor;
+      if (page === FIND_MAX_PAGES - 1) return { status: 'still_unknown', detail: { read: 'find-tasks', reason: `more than ${FIND_MAX_PAGES * FIND_PAGE} active tasks in the project` } };
+    }
+    // Same text is not proof it is THIS create: a task written earlier by hand looks identical. Only a task
+    // that Todoist says it added inside this attempt's dispatch window counts. Without a dispatch time or an
+    // addedAt, nothing is adopted.
+    const sent = effect.dispatchedAt ? Date.parse(effect.dispatchedAt) : NaN;
+    const inWindow = matches.filter((t) => {
+      const added = t.addedAt ? Date.parse(t.addedAt) : NaN;
+      return Number.isFinite(sent) && Number.isFinite(added) && added >= sent - ADDED_SKEW_MS && added <= sent + ADDED_LATE_MS;
+    });
+    const detail = { read: 'find-tasks', projectId: project, activeTasksRead: seen, matches: matches.length, inDispatchWindow: inWindow.length, readAt: readAt() };
+    if (inWindow.length === 1 && !inWindow[0]!.checked) {
+      const t = inWindow[0]!;
+      return { status: 'confirmed', remoteId: t.id, remoteUrl: this.env.mode === 'http' ? `https://app.todoist.com/app/task/${t.id}` : undefined, detail: { ...detail, compared: ['payloadFingerprint', 'projectId', 'checked', 'addedAt within dispatch window'] } };
+    }
+    const reason = inWindow.length > 1 ? 'several identical tasks were added in the dispatch window' : matches.length ? 'only identical tasks added outside this attempt\'s dispatch window' : 'no active matching task; a completed one would not be listed';
+    return { status: 'needs_review', detail: { ...detail, reason } };
   }
 
   /** Read one task by ID, only inside the dedicated project. */

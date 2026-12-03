@@ -100,7 +100,7 @@ describe('discovery and the adapter allowlist', () => {
     const us = await underself().connector.discover();
     expect([...us.values()].map((s) => s.status)).toEqual(Array(6).fill('enabled'));
     const td = await todoist().connector.discover();
-    expect([...td.values()].map((s) => s.status)).toEqual(['enabled', 'enabled']);
+    expect([...td.values()].map((s) => s.status)).toEqual(['enabled', 'enabled', 'enabled']); // add-tasks, fetch-object, find-tasks (reconcile)
   });
 
   it('reports a missing tool as a permission gap when the token is read only', async () => {

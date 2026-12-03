@@ -46,6 +46,17 @@ export interface FixtureScript {
   failInitialize?: number;
   /** Receives the tool name of every tools/call that reaches the fake service. */
   log?: string[];
+  /**
+   * The fake service's own state, shared across transports and "restarts" so a
+   * test can kill the server after a write reached the service (default: per transport).
+   */
+  remote?: FixtureRemote;
+  /** Tool name to a gate: the call is applied at once, but its answer waits until the gate resolves. */
+  hold?: Record<string, Promise<void>>;
+}
+
+export interface FixtureRemote {
+  tasks: Map<string, { content: string; description: string; projectId: string; addedAt?: string }>;
 }
 
 const DEFAULT_TOOLS_LIST: Record<FixtureService, string> = {
@@ -70,14 +81,16 @@ export class FixtureTransport implements Transport {
   private readonly cursors = new Map<string, number>();
   private readonly dreams = new Map<string, { text: string; date: string }>();
   private readonly readings = new Map<string, Json>();
-  private readonly tasks = new Map<string, { content: string; description: string; projectId: string }>();
+  private readonly tasks: FixtureRemote['tasks'];
   private closed = false;
 
   constructor(
     private readonly service: FixtureService,
     private readonly script: FixtureScript = {},
     private readonly now: () => Date = () => new Date(),
-  ) {}
+  ) {
+    this.tasks = script.remote?.tasks ?? new Map();
+  }
 
   async start(): Promise<void> {}
 
@@ -92,6 +105,14 @@ export class FixtureTransport implements Transport {
     const m = message as Json;
     if (m.id === undefined || typeof m.method !== 'string') return; // notification or response
     const reply = this.handle(m.method, m.params ?? {});
+    const gate = m.method === 'tools/call' ? this.script.hold?.[String(m.params?.name)] : undefined;
+    if (gate && reply !== 'drop') {
+      // Applied upstream already; the answer is held (the server may "crash" meanwhile).
+      void gate.then(() => {
+        if (!this.closed) this.onmessage?.({ jsonrpc: '2.0', id: m.id, ...reply } as JSONRPCMessage);
+      });
+      return;
+    }
     if (reply === 'drop') {
       // Request sent, connection lost, no answer: the caller cannot know the outcome.
       setImmediate(() => void this.close());
@@ -266,10 +287,24 @@ export class FixtureTransport implements Transport {
     }
     const sc = this.sc(f);
     const id = `FIXTUREtask${String(this.tasks.size + 1).padStart(5, '0')}`;
-    const task = { content: String(asked.content), description: String(asked.description ?? ''), projectId: String(asked.projectId) };
+    const task = { content: String(asked.content), description: String(asked.description ?? ''), projectId: String(asked.projectId), addedAt: this.now().toISOString() };
     this.tasks.set(id, task);
     Object.assign(sc.tasks[0], { id, ...task });
     return this.result(this.body(f), sc);
+  }
+
+  /** Active tasks in one project, journal first, then the canned task unless the journal shadows its ID. */
+  private tool_find_tasks(a: Json): Json {
+    const f = this.normal('find-tasks')[0]!;
+    const canned = this.sc(this.normal('fetch-object')[0]!).object as Json;
+    const all: Json[] = [...this.tasks.entries()].map(([id, t]) => ({ id, ...t, recurring: false, priority: 'p4', labels: [], checked: false }));
+    if (!this.tasks.has(canned.id)) all.push(canned);
+    const inProject = all.filter((t) => !a.projectId || t.projectId === a.projectId);
+    const limit = Math.min(Math.max(Number(a.limit ?? 10), 1), 100);
+    const start = Number(a.cursor ?? 0);
+    const page = inProject.slice(start, start + limit);
+    const more = start + limit < inProject.length;
+    return this.result(this.body(f), { tasks: page, ...(more ? { nextCursor: String(start + limit) } : {}), totalCount: page.length, hasMore: more, appliedFilters: a });
   }
 
   private tool_fetch_object(a: Json): Json {

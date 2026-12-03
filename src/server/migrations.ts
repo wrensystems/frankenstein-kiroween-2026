@@ -462,4 +462,12 @@ export const migrations: { version: number; name: string; sql: string }[] = [
       ALTER TABLE inference_usage ADD COLUMN account TEXT;
     `,
   },
+  {
+    version: 6,
+    name: 'intention watch, invitation expiry',
+    sql: `
+      ALTER TABLE intentions ADD COLUMN watch_json TEXT;
+      ALTER TABLE invitations ADD COLUMN expires_at TEXT;
+    `,
+  },
 ];

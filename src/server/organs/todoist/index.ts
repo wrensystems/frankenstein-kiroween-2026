@@ -30,6 +30,8 @@ const organs: Organ<any, any>[] = [
     artifactKinds: ['task'],
     connection: () => todoist().connection(),
     run: (args, ctx) => todoist().create(args, ctx),
+    // Startup reconciliation of an unknown create: a scoped read of the dedicated project, never a write.
+    reconcile: (effect, ctx) => todoist().reconcile(effect, ctx),
   },
   {
     name: 'task.get',

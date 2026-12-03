@@ -51,6 +51,8 @@ export interface WorkStore {
   /** Latest invitation on a subject (to keep a dismissed subject quiet). */
   lastInvitationFor(subject: string): InvitationRecord | undefined;
   setInvitationStatus(id: string, status: InvitationStatus, snoozedUntil?: string): InvitationRecord;
+  /** End an invitation's moment (e.g. a newer forecast replaced its window). */
+  expireInvitation(id: string, at: string): void;
 
   getQuietHours(): QuietHours | undefined;
   setQuietHours(q: QuietHours | null): void;
@@ -96,10 +98,10 @@ export function workStore(db: Db, habitatId: string, iso: () => string): WorkSto
       const at = iso();
       db.prepare(
         `INSERT INTO intentions (id, habitat_id, actor_id, outcome, evidence_json, trigger_json, next_check_at, expires_at,
-           allowed_capabilities_json, bound_json, interruption, status, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)`,
+           allowed_capabilities_json, bound_json, interruption, status, created_at, updated_at, watch_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)`,
       ).run(id, habitatId, actorId, i.outcome, JSON.stringify(i.evidenceRefs), JSON.stringify(i.trigger), i.nextCheckAt, i.expiresAt,
-        JSON.stringify(i.allowedCapabilities), JSON.stringify(i.bound), i.interruption, at, at);
+        JSON.stringify(i.allowedCapabilities), JSON.stringify(i.bound), i.interruption, at, at, i.watch ? JSON.stringify(i.watch) : null);
       return getIntention(id)!;
     },
     getIntention,
@@ -184,10 +186,10 @@ export function workStore(db: Db, habitatId: string, iso: () => string): WorkSto
       const at = iso();
       const inserted = db
         .prepare(
-          `INSERT INTO invitations (id, habitat_id, intention_id, job_id, subject, change_key, question, reason, evidence_json, status, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?) ON CONFLICT(habitat_id, subject, change_key) DO NOTHING`,
+          `INSERT INTO invitations (id, habitat_id, intention_id, job_id, subject, change_key, question, reason, evidence_json, status, created_at, updated_at, expires_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?) ON CONFLICT(habitat_id, subject, change_key) DO NOTHING`,
         )
-        .run(id, habitatId, v.intentionId, v.jobId, v.subject, v.changeKey, v.question, v.reason, JSON.stringify(v.evidenceRefs), at, at).changes;
+        .run(id, habitatId, v.intentionId, v.jobId, v.subject, v.changeKey, v.question, v.reason, JSON.stringify(v.evidenceRefs), at, at, v.expiresAt).changes;
       if (inserted === 1) return { created: true, invitation: getInvitation(id)! };
       const r = db.prepare(`SELECT * FROM invitations WHERE habitat_id = ? AND subject = ? AND change_key = ?`).get(habitatId, v.subject, v.changeKey) as InvitationRow;
       return { created: false, invitation: rowToInvitation(r) };
@@ -205,9 +207,10 @@ export function workStore(db: Db, habitatId: string, iso: () => string): WorkSto
         db
           .prepare(
             `SELECT * FROM invitations WHERE habitat_id = ? AND (status = 'pending' OR (status = 'snoozed' AND snoozed_until <= ?))
+               AND (expires_at IS NULL OR expires_at > ?)
              ORDER BY created_at, rowid`,
           )
-          .all(habitatId, at) as InvitationRow[]
+          .all(habitatId, at, at) as InvitationRow[]
       ).map(rowToInvitation);
     },
     lastInvitationFor(subject) {
@@ -226,6 +229,10 @@ export function workStore(db: Db, habitatId: string, iso: () => string): WorkSto
         .run(status, status === 'snoozed' ? snoozedUntil : null, at, status, at, habitatId, id).changes;
       if (changed !== 1) throw new Error(`No invitation ${id} in this habitat`);
       return getInvitation(id)!;
+    },
+
+    expireInvitation(id, at) {
+      db.prepare(`UPDATE invitations SET expires_at = ?, updated_at = ? WHERE habitat_id = ? AND id = ?`).run(at, iso(), habitatId, id);
     },
 
     getQuietHours() {
@@ -312,6 +319,7 @@ interface IntentionRow {
   status: string;
   created_at: string;
   updated_at: string;
+  watch_json: string | null;
 }
 
 function rowToIntention(r: IntentionRow): IntentionRecord {
@@ -327,6 +335,7 @@ function rowToIntention(r: IntentionRow): IntentionRecord {
     allowedCapabilities: JSON.parse(r.allowed_capabilities_json),
     bound: JSON.parse(r.bound_json),
     interruption: r.interruption,
+    watch: r.watch_json ? JSON.parse(r.watch_json) : null,
     status: r.status,
     createdAt: r.created_at,
     updatedAt: r.updated_at,
@@ -390,6 +399,7 @@ interface InvitationRow {
   created_at: string;
   shown_at: string | null;
   updated_at: string;
+  expires_at: string | null;
 }
 
 function rowToInvitation(r: InvitationRow): InvitationRecord {
@@ -408,5 +418,6 @@ function rowToInvitation(r: InvitationRow): InvitationRecord {
     createdAt: r.created_at,
     shownAt: r.shown_at,
     updatedAt: r.updated_at,
+    expiresAt: r.expires_at,
   });
 }

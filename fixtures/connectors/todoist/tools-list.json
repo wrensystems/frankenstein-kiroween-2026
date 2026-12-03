@@ -21,6 +21,11 @@
         "url": "https://github.com/todoist/todoist-mcp/tree/8ec5cedbe59162a009f1a19513263e07d2ee5a6c/src",
         "describes": "tool names, zod input/output schemas, annotations, failure semantics (commit dated 2026-12-02T20:24:33Z; the hosted server may run a different version)",
         "retrieved": "2026-12-02"
+      },
+      {
+        "url": "https://github.com/Doist/todoist-ai/blob/main/src/tools/find-tasks.ts",
+        "describes": "find-tasks name, description, input and output schema, annotations (added 2026-12-03 for reconciling an ambiguous task.create; limit maximum is ApiLimits.TASKS_MAX, shown here as 100 = illustrative)",
+        "retrieved": "2026-12-03"
       }
     ],
     "retrieved": "2026-12-02",
@@ -430,6 +435,100 @@
                     "type",
                     "id",
                     "object"
+                  ]
+                },
+                "annotations": {
+                  "readOnlyHint": true,
+                  "destructiveHint": false,
+                  "idempotentHint": true
+                }
+              },
+              {
+                "name": "find-tasks",
+                "description": "Find active tasks by text, project/section/parent, responsible user, labels, raw filter, or saved filter (filterIdOrName). Without filters, list a page. Default scope: unassigned + mine; responsibleUserFiltering=\"all\" includes others.",
+                "inputSchema": {
+                  "type": "object",
+                  "properties": {
+                    "searchText": {
+                      "type": "string"
+                    },
+                    "projectId": {
+                      "type": "string"
+                    },
+                    "sectionId": {
+                      "type": "string"
+                    },
+                    "parentId": {
+                      "type": "string"
+                    },
+                    "responsibleUser": {
+                      "type": "string"
+                    },
+                    "responsibleUserFiltering": {
+                      "type": "string",
+                      "enum": [
+                        "assigned",
+                        "unassignedOrMe",
+                        "all"
+                      ]
+                    },
+                    "limit": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 100,
+                      "default": 10
+                    },
+                    "cursor": {
+                      "type": "string"
+                    },
+                    "filter": {
+                      "type": "string"
+                    },
+                    "filterIdOrName": {
+                      "type": "string"
+                    },
+                    "labels": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "labelsOperator": {
+                      "type": "string",
+                      "enum": [
+                        "and",
+                        "or"
+                      ]
+                    }
+                  }
+                },
+                "outputSchema": {
+                  "type": "object",
+                  "properties": {
+                    "tasks": {
+                      "type": "array",
+                      "items": {
+                        "type": "object"
+                      }
+                    },
+                    "nextCursor": {
+                      "type": "string"
+                    },
+                    "totalCount": {
+                      "type": "number"
+                    },
+                    "hasMore": {
+                      "type": "boolean"
+                    },
+                    "appliedFilters": {
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "tasks",
+                    "totalCount",
+                    "hasMore",
+                    "appliedFilters"
                   ]
                 },
                 "annotations": {

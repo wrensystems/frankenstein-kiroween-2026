@@ -44,6 +44,6 @@ All shapes that cross the wire, an organ boundary or the store live in `src/shar
 | `src/client/artifacts/media/**`, `src/server/routes/media.ts` (implements `ApiPaths.media` with `MEDIA_LIMITS`) | media |
 | `src/client/artifacts/dream/**`, `task/**`, `fixtures/connectors/**`, their organ folders | connectors |
 | `src/server/memory/**`, `src/server/routes/memory.ts` (ApiPaths recall, claims, claim, claimAction) | memory (C005) |
-| `src/server/work/**`, `src/server/routes/work.ts`, `src/server/routes/invitations.ts` (ApiPaths intentions, intention, jobs, invitations, invitation, quietHours) | work and effects (C005) |
+| `src/server/work/**`, `src/server/routes/work.ts`, `src/server/routes/invitations.ts` (ApiPaths intentions, intention, jobs, invitations, invitation, quietHours), `src/server/organs/browser/**`, `src/server/organs/research/**` | work and effects (C005) |
 
 Need a dependency, a table or a contract field? Ask the foundation owner; do not edit those files in a package branch.

@@ -83,6 +83,23 @@ describe('memory seam: claims, links, FTS5', () => {
     expect(() => a.setFlags(c.id, { consentFutureUse: true })).toThrow(/No changeable claim/);
   });
 
+  it('refuses a creature or service user_report at the write boundary, in add and in supersede', () => {
+    const { store } = clockedStore();
+    const a = store.memory('hab_a');
+    for (const kind of ['creature', 'service'] as const) {
+      expect(() => a.add(claim('You prefer rye', { author: { kind, id: 'frankenstein' } }))).toThrow(/cannot write a user_report/);
+    }
+    const old = a.add(claim('I like black coffee'));
+    expect(() => a.supersede(old.id, claim('They switched to tea', { author: { kind: 'creature', id: 'frankenstein' } }))).toThrow(/cannot write a user_report/);
+    expect(a.get(old.id)?.status).toBe('active'); // the failed correction changed nothing
+    expect(a.add(claim('You may prefer tea', { author: { kind: 'creature', id: 'frankenstein' }, observationClass: 'model_inference' })).observationClass).toBe('model_inference');
+    expect(a.add(claim('Imported diary line', { author: { kind: 'import', id: 'history' } })).observationClass).toBe('user_report');
+    // No stored row, so no list or detail can show one.
+    const rows = store.db.prepare(`SELECT author_kind FROM claims WHERE observation_class = 'user_report'`).all() as { author_kind: string }[];
+    expect(rows.every((r) => r.author_kind === 'person' || r.author_kind === 'import')).toBe(true);
+    expect(a.list().filter((c) => c.observationClass === 'user_report').every((c) => c.author.kind === 'person' || c.author.kind === 'import')).toBe(true);
+  });
+
   it('sets consent and model-exclusion flags and refuses links across habitats', () => {
     const { store } = clockedStore();
     const a = store.memory('hab_a');

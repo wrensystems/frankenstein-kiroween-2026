@@ -1009,8 +1009,8 @@ export const ApiPaths = {
   // Work lane (src/server/work/**, routes/work.ts)
   intentions: '/api/work/intentions', // GET -> { intentions }; POST IntentionInput -> IntentionRecord
   intention: '/api/work/intentions/:intentionId', // GET -> IntentionRecord; POST IntentionAction -> IntentionRecord
-  jobs: '/api/work/jobs', // GET ?status -> { jobs: JobRecord[] }
-  invitations: '/api/invitations', // GET -> { invitations: InvitationRecord[] } (due and shown)
+  jobs: '/api/work/jobs', // GET ?status -> { jobs: JobRecord[] }; POST ResearchAssignmentRequest -> JobRecord
+  invitations: '/api/invitations', // GET ?asked=1 -> InvitationList (due now; quiet hours and only-when-asked held)
   invitation: '/api/invitations/:invitationId', // POST InvitationAction -> InvitationRecord
   quietHours: '/api/invitations/quiet-hours', // GET -> QuietHours | null; PUT QuietHours -> QuietHours
 } as const;
@@ -1295,6 +1295,13 @@ export const IntentionInput = z.object({
     maxCalls: z.number().int().positive().max(50),
   }),
   interruption: InterruptionPreference.default('respect_quiet_hours'),
+  /**
+   * What each check looks at: one compute/read capability (must be in
+   * allowedCapabilities) with fixed arguments. `localDate` fills args.date with
+   * the check's local date in args.zone (or the habitat zone), for "tonight".
+   * Without it, a `change` trigger watches the habitat's own claims in its domain.
+   */
+  watch: z.object({ capability: CapabilityName, args: z.record(z.string(), z.unknown()), localDate: z.boolean().default(false) }).nullable().default(null),
 });
 export type IntentionInput = z.input<typeof IntentionInput>;
 
@@ -1366,6 +1373,8 @@ export const InvitationInput = z.object({
   question: z.string().trim().min(1).max(500),
   reason: z.string().trim().min(1).max(500),
   evidenceRefs: z.array(Id).max(50).default([]),
+  /** After this the moment has passed (e.g. tonight's viewing window ended): it is never shown. */
+  expiresAt: IsoTime.nullable().default(null),
 });
 export type InvitationInput = z.input<typeof InvitationInput>;
 
@@ -1395,3 +1404,21 @@ export const QuietHours = z.object({
   end: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
 });
 export type QuietHours = z.infer<typeof QuietHours>;
+
+/** GET ApiPaths.invitations: what may be shown now, and how many are held (quiet hours, only when asked). */
+export const InvitationList = z.object({ invitations: z.array(InvitationRecord), held: z.number().int().nonnegative() });
+export type InvitationList = z.infer<typeof InvitationList>;
+
+/**
+ * POST ApiPaths.jobs: a bounded research assignment, a child of one standing
+ * intention. Its scope (capabilities) and budget must be equal or narrower than
+ * the intention's; it uses no paid inference. At least two public sources.
+ */
+export const ResearchAssignmentRequest = z.object({
+  intentionId: Id,
+  question: z.string().trim().min(1).max(200),
+  capabilities: z.array(CapabilityName).min(2).max(6),
+  maxCalls: z.number().int().positive().max(50).optional(),
+  maxDurationMs: z.number().int().positive().max(3_600_000).optional(),
+});
+export type ResearchAssignmentRequest = z.input<typeof ResearchAssignmentRequest>;
