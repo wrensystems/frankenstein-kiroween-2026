@@ -1,0 +1,210 @@
+{
+  "source": "Open Library (Internet Archive)",
+  "request": "https://openlibrary.org/works/OL450063W/editions.json?limit=4",
+  "retrievedAt": "2026-12-03T21:01:37.340Z",
+  "httpStatus": 200,
+  "rights": "Reuse terms for records are not stated by the API; tests use facts only",
+  "illustrative": "none; response stored unchanged",
+  "response": {
+    "links": {
+      "self": "/works/OL450063W/editions.json?limit=4",
+      "work": "/works/OL450063W",
+      "next": "/works/OL450063W/editions.json?limit=4&offset=4"
+    },
+    "size": 2187,
+    "entries": [
+      {
+        "works": [
+          {
+            "key": "/works/OL450063W"
+          }
+        ],
+        "title": "Frankenstein oder Der neue Prometheus",
+        "publishers": [
+          "Deutscher Taschenbuch Verlag"
+        ],
+        "publish_date": "1980",
+        "key": "/books/OL62603167M",
+        "type": {
+          "key": "/type/edition"
+        },
+        "isbn_10": [
+          "3423018607"
+        ],
+        "covers": [
+          15259816
+        ],
+        "latest_revision": 2,
+        "revision": 2,
+        "created": {
+          "type": "/type/datetime",
+          "value": "2026-09-29T03:16:46.723891"
+        },
+        "last_modified": {
+          "type": "/type/datetime",
+          "value": "2026-09-29T03:20:43.078400"
+        }
+      },
+      {
+        "works": [
+          {
+            "key": "/works/OL450063W"
+          }
+        ],
+        "title": "Frankenstein O el moderno Prometeo",
+        "publishers": [
+          "Penguin"
+        ],
+        "publish_date": "2026",
+        "key": "/books/OL62501793M",
+        "type": {
+          "key": "/type/edition"
+        },
+        "isbn_13": [
+          "9788491058083"
+        ],
+        "covers": [
+          15249765
+        ],
+        "latest_revision": 2,
+        "revision": 2,
+        "created": {
+          "type": "/type/datetime",
+          "value": "2026-08-30T22:41:21.664745"
+        },
+        "last_modified": {
+          "type": "/type/datetime",
+          "value": "2026-08-30T22:42:01.361358"
+        }
+      },
+      {
+        "works": [
+          {
+            "key": "/works/OL450063W"
+          }
+        ],
+        "title": "Frankenstein",
+        "publishers": [
+          "Aleph"
+        ],
+        "publish_date": "31/12/2024",
+        "key": "/books/OL62085812M",
+        "type": {
+          "key": "/type/edition"
+        },
+        "identifiers": {},
+        "covers": [
+          15228975
+        ],
+        "isbn_13": [
+          "9788576576457"
+        ],
+        "physical_dimensions": "21 x 14 x 2 centimeters",
+        "publish_places": [
+          "São Paulo, Brasil"
+        ],
+        "contributors": [
+          {
+            "role": "Translator",
+            "name": "Regiane Winarski"
+          },
+          {
+            "role": "Cover Design",
+            "name": "Giovanna Cianelli"
+          }
+        ],
+        "languages": [
+          {
+            "key": "/languages/por"
+          }
+        ],
+        "translation_of": "Frankenstein; or, The Modern Prometheus",
+        "translated_from": [
+          {
+            "key": "/languages/eng"
+          }
+        ],
+        "description": {
+          "type": "/type/text",
+          "value": "“É inegável o impacto de *Frankenstein* para a ficção científica e para a fantasia.” — Ann Leckie, autora de *Justiça ancilar*\r\n\r\n**O clássico gótico que inaugurou a ficção científica**\r\n\r\n*Frankenstein* é uma obra que dispensa apresentações. Escrito quando Mary Shelley tinha apenas 18 anos, o livro conjuga pela primeira vez uma narrativa de ficção com a ideia de ciência e prenuncia várias perguntas sem respostas fáceis, justificando por que sua criatura emblemática se espraia pelo imaginário popular há mais de dois séculos.\r\n\r\nQuando Victor Frankenstein decide arrematar meses de pesquisa recorrendo aos primórdios da ciência e da medicina modernas, o propósito é um só: conquistar a fama dando vida ao inanimado. Aspiração e progresso, no entanto, não são páreo para a\\\r\nforça sobre-humana do ser criado — e menos ainda para a ambição arrogante do\\\r\ncientista brincando de Deus. Frankenstein começa uma dança perturbadora e violenta com sua criação, levando o leitor a indagar quem é o monstro, de fato.\r\n\r\nDe Tim Burton e Junji Ito a *Pobres criaturas*, *Blade Runner* e *The Rocky Horror Picture Show*, não faltam motivos para o homem-máquina de Shelley ter inspirado centenas de novos clássicos da atualidade. Com material histórico e posfácio exclusivo, esta edição de *Frankenstein* celebra uma obra\\\r\natemporal que, duzentos anos depois de seu lançamento, segue fascinando pela\\\r\nrelevância dos dilemas éticos e pelos questionamentos inerentes às relações\\\r\nhumanas."
+        },
+        "physical_format": "Paperback",
+        "number_of_pages": 336,
+        "latest_revision": 3,
+        "revision": 3,
+        "created": {
+          "type": "/type/datetime",
+          "value": "2026-06-10T19:46:29.437459"
+        },
+        "last_modified": {
+          "type": "/type/datetime",
+          "value": "2026-06-10T19:48:41.631356"
+        }
+      },
+      {
+        "works": [
+          {
+            "key": "/works/OL450063W"
+          }
+        ],
+        "title": "Frankenstein",
+        "publishers": [
+          "Aleph"
+        ],
+        "publish_date": "25/09/2024",
+        "key": "/books/OL62085811M",
+        "type": {
+          "key": "/type/edition"
+        },
+        "identifiers": {},
+        "covers": [
+          15228973
+        ],
+        "isbn_13": [
+          "9788576576464"
+        ],
+        "physical_dimensions": "21 x 14 x 2 centimeters",
+        "publish_places": [
+          "São Paulo, Brasil"
+        ],
+        "contributors": [
+          {
+            "role": "Translator",
+            "name": "Regiane Winarski"
+          },
+          {
+            "role": "Cover Design",
+            "name": "Pedro Fracchetta"
+          }
+        ],
+        "languages": [
+          {
+            "key": "/languages/por"
+          }
+        ],
+        "translation_of": "Frankenstein; or, The Modern Prometheus",
+        "translated_from": [
+          {
+            "key": "/languages/eng"
+          }
+        ],
+        "description": {
+          "type": "/type/text",
+          "value": "“É inegável o impacto de *Frankenstein* para a ficção científica e para a fantasia.” — Ann Leckie, autora de *Justiça ancilar*\r\n\r\n**O clássico gótico que inaugurou a ficção científica**\r\n\r\n*Frankenstein* é uma obra que dispensa apresentações. Escrito quando Mary Shelley tinha apenas 18 anos, o livro conjuga pela primeira vez uma narrativa de ficção com a ideia de ciência e prenuncia várias perguntas sem respostas fáceis, justificando por que sua criatura emblemática se espraia pelo imaginário popular há mais de dois séculos.\r\n\r\nQuando Victor Frankenstein decide arrematar meses de pesquisa recorrendo aos primórdios da ciência e da medicina modernas, o propósito é um só: conquistar a fama dando vida ao inanimado. Aspiração e progresso, no entanto, não são páreo para a\\\r\nforça sobre-humana do ser criado — e menos ainda para a ambição arrogante do\\\r\ncientista brincando de Deus. Frankenstein começa uma dança perturbadora e violenta com sua criação, levando o leitor a indagar quem é o monstro, de fato.\r\n\r\nDe Tim Burton e Junji Ito a *Pobres criaturas*, *Blade Runner* e *The Rocky Horror Picture Show*, não faltam motivos para o homem-máquina de Shelley ter inspirado centenas de novos clássicos da atualidade. Com material histórico e posfácio exclusivo, esta edição de *Frankenstein* celebra uma obra\\\r\natemporal que, duzentos anos depois de seu lançamento, segue fascinando pela\\\r\nrelevância dos dilemas éticos e pelos questionamentos inerentes às relações\\\r\nhumanas."
+        },
+        "physical_format": "Hardcover",
+        "number_of_pages": 336,
+        "latest_revision": 3,
+        "revision": 3,
+        "created": {
+          "type": "/type/datetime",
+          "value": "2026-06-10T19:36:53.023663"
+        },
+        "last_modified": {
+          "type": "/type/datetime",
+          "value": "2026-06-10T19:41:24.362398"
+        }
+      }
+    ]
+  }
+}
