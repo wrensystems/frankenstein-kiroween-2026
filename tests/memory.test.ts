@@ -23,8 +23,10 @@ const texts = (r: RetrievalResult) => r.claims.map((c) => c.claim.text);
 describe('memory: a correction wins in a fresh session, and forget removes it', () => {
   it('returns the corrected claim with a why that cites the correction and the superseded claim', async () => {
     const store = openStore(':memory:');
-    const habitats = seedHabitats(store);
-    const app = await buildApp({ services: { store, registry: discoverOrgans(), provider: fixtureProvider, defaultHabitatId: habitats[0]!.id, now: () => new Date(), fetch: recordedFetch } });
+    // A habitat with no seeded history, so only what this test says can come back.
+    const blank = 'hab_blank';
+    store.upsertHabitat({ id: blank, name: 'Blank (fictional)', dataOrigin: 'fictional', city: 'Halifax', zone: 'America/Halifax', description: 'Empty synthetic habitat.' });
+    const app = await buildApp({ services: { store, registry: discoverOrgans(), provider: fixtureProvider, defaultHabitatId: blank, now: () => new Date(), fetch: recordedFetch } });
     const session = async () => String((await app.inject({ method: 'GET', url: '/api/session' })).headers['set-cookie']).split(';')[0]!;
     const post = (cookie: string, url: string, payload: unknown) => app.inject({ method: 'POST', url, headers: { cookie, 'content-type': 'application/json' }, payload: JSON.stringify(payload) });
 
@@ -65,7 +67,7 @@ describe('memory: a correction wins in a fresh session, and forget removes it', 
     // Forget: content is gone from the claim, from search and from recall.
     const forgot = await post(two, `/api/memory/claims/${fix.claim.id}/actions`, { action: 'forget' });
     expect(ClaimDetail.parse(forgot.json()).claim).toMatchObject({ status: 'forgotten', text: '' });
-    expect(store.memory(habitats[0]!.id).search('black', { status: ['active', 'superseded', 'withdrawn', 'forgotten'] })).toEqual([]);
+    expect(store.memory(blank).search('black', { status: ['active', 'superseded', 'withdrawn', 'forgotten'] })).toEqual([]);
     const after = RetrievalResult.parse((await post(two, '/api/memory/recall', { text: 'tea black' })).json());
     expect(after.claims).toEqual([]);
     expect((await post(two, `/api/memory/claims/${fix.claim.id}/actions`, { action: 'remember' })).statusCode).toBe(409);
@@ -77,9 +79,11 @@ describe('memory: a correction wins in a fresh session, and forget removes it', 
 describe('memory: two synthetic lives', () => {
   it('seeds both histories once, with every observation class, and the same opening leads to different suggestions', () => {
     const { store, ask } = world();
-    expect(seed(store, IDA)).toBeGreaterThan(25);
-    expect(seed(store, TOMAS)).toBeGreaterThan(25);
-    expect(seed(store, IDA)).toBe(0); // idempotent
+    // seedHabitats already ran the seed hook; calling it again adds nothing.
+    expect(store.memory(IDA).list({ limit: 1000 }).length).toBeGreaterThan(25);
+    expect(store.memory(TOMAS).list({ limit: 1000 }).length).toBeGreaterThan(25);
+    expect(seed(store, IDA)).toBe(0);
+    expect(seed(store, TOMAS)).toBe(0);
     expect(seed(store, 'hab_unknown')).toBe(0);
     for (const h of [IDA, TOMAS]) {
       const all = store.memory(h).list({ limit: 1000 });
@@ -106,9 +110,6 @@ describe('memory: two synthetic lives', () => {
 
   it('cites both sides of a contradiction, prefers a person over a model guess, and keeps back withdrawn and corrected claims', () => {
     const { store, ask } = world();
-    seed(store, IDA);
-    seed(store, TOMAS);
-
     const bun = ask(IDA, 'Should I bring rye or a cinnamon bun?');
     expect(bun.conflicts).toHaveLength(1);
     const pair = [bun.conflicts[0]!.a, bun.conflicts[0]!.b].map((id) => bun.claims.find((c) => c.claim.id === id)!.claim.text);
@@ -130,7 +131,6 @@ describe('memory: two synthetic lives', () => {
 
   it('withholds by consent, by model use, and until the person agrees to a model proposal', () => {
     const { store, recall, ask } = world();
-    seed(store, IDA);
     expect(texts(ask(IDA, 'slept sleep hours')).length).toBeGreaterThan(0);
     const forModel = ask(IDA, 'slept sleep hours', { forProvider: true });
     expect(forModel.claims).toEqual([]);
