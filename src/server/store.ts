@@ -79,6 +79,13 @@ export class Store {
     return row ? HabitatSummary.parse(row) : undefined;
   }
 
+  listHabitats(): HabitatSummary[] {
+    return this.db
+      .prepare(`SELECT id, name, data_origin AS dataOrigin, city, zone, description FROM habitats ORDER BY id`)
+      .all()
+      .map((r) => HabitatSummary.parse(r));
+  }
+
   createSession(id: string, habitatId: string): void {
     const at = this.iso();
     this.db

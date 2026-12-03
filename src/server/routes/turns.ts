@@ -57,10 +57,11 @@ const turns: FastifyPluginAsync = async (app) => {
       };
       let calls = 0;
       for await (const rawStep of provider.propose(
-        { text: turn.text, evidence: [], tools, invoke: turn.invoke },
+        { text: turn.text, items: [], evidence: [], tools, invoke: turn.invoke, round: 0 },
         abort.signal,
       )) {
         const step = InferenceStep.parse(rawStep);
+        if (step.type === 'usage') continue;
         if (step.type === 'text') {
           store.addCreatureText(turnId, habitatId, step.text);
           send({ type: 'text', text: step.text });

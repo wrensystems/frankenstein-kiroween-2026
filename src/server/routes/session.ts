@@ -8,7 +8,7 @@ const session: FastifyPluginAsync = async (app) => {
     const { store, registry, provider } = app.frank;
     const habitat = store.getHabitat(req.habitatId);
     if (!habitat) return reply.code(500).send({ error: 'habitat_missing' });
-    return SessionInfo.parse({ habitat, provider: provider.info, organs: await registry.describe() });
+    return SessionInfo.parse({ habitat, habitats: store.listHabitats(), provider: provider.info, organs: await registry.describe() });
   });
 
   app.get('/api/artifacts', async (req) => ({ artifacts: app.frank.store.listArtifacts(req.habitatId) }));

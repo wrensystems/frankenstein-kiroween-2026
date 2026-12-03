@@ -6,8 +6,9 @@ import type { InferenceInput, InferenceProvider, InferenceStep } from '../../sha
  * looks at the words of the turn to pick a tool.
  */
 export const fixtureProvider: InferenceProvider = {
-  info: { id: 'fixture', label: 'Fixture inference (no model)', kind: 'fixture' },
+  info: { id: 'fixture', label: 'Fixture inference (no model)', kind: 'fixture', modalities: ['text'], toolCalling: true, egress: false },
   async *propose(input: InferenceInput): AsyncIterable<InferenceStep> {
+    if (input.round > 0) return;
     if (input.invoke) {
       const tool = input.tools.find((t) => t.name === input.invoke!.capability);
       yield { type: 'text', text: `[fixture] Running ${tool?.title ?? input.invoke.capability} as you asked.` };

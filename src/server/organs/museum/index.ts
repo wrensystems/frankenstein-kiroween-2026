@@ -109,6 +109,8 @@ function toArtifact(i: Item, iiifUrl: string, base: Omit<Provenance, 'source' | 
     title: i.title,
     payload: {
       image: { url: `${iiifBase}/full/843,/0/default.jpg`, iiifBase, width: i.width, height: i.height, alt: i.alt },
+      // www.artic.edu/iiif answers embedded requests with a Cloudflare challenge (checked 2026-12-03).
+      embed: 'link_out',
       maker: i.maker,
       objectDate: i.date,
       link: page,

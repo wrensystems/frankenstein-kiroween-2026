@@ -154,6 +154,12 @@ const ImageRef = z.object({
 
 export const ImagePayload = z.object({
   image: ImageRef,
+  /**
+   * direct: the image host allows embedding. link_out: the host refuses embedded
+   * requests (e.g. a bot challenge), so show the credited record and a link the
+   * person opens themselves. Never proxy around such a refusal.
+   */
+  embed: z.enum(['direct', 'link_out']).default('direct'),
   maker: z.string().optional(),
   objectDate: z.string().optional(),
   link: z.url().optional(),
@@ -417,30 +423,79 @@ export const ToolDescription = OrganDescription.pick({
 }).extend({ ready: z.boolean() });
 export type ToolDescription = z.infer<typeof ToolDescription>;
 
+/** What a provider may emit. Host-assigned call IDs keep provider IDs inside the adapter. */
 export const InferenceStep = z.discriminatedUnion('type', [
   z.object({ type: z.literal('text'), text: z.string() }),
   z.object({ type: z.literal('tool_call'), capability: CapabilityName, args: z.unknown() }),
+  /** Reported usage for spend settlement. */
+  z.object({
+    type: z.literal('usage'),
+    inputTokens: z.number().int().nonnegative(),
+    outputTokens: z.number().int().nonnegative(),
+    costUsd: z.number().nonnegative().optional(),
+  }),
 ]);
 export type InferenceStep = z.infer<typeof InferenceStep>;
+
+export const Modality = z.enum(['text', 'image', 'audio']);
+export type Modality = z.infer<typeof Modality>;
 
 export const ProviderInfo = z.object({
   id: z.string(),
   /** Shown to the person. A fixture provider must say it is a fixture. */
   label: z.string(),
   kind: z.enum(['fixture', 'live']),
+  /** Pinned model ID for live providers, e.g. gpt-5.4-mini. */
   model: z.string().optional(),
+  /** Input modalities this provider accepts. */
+  modalities: z.array(Modality).default(['text']),
+  toolCalling: z.boolean().default(false),
+  /** Live providers send habitat data off the machine and need explicit approval and a spend ceiling. */
+  egress: z.boolean().default(false),
 });
 export type ProviderInfo = z.infer<typeof ProviderInfo>;
 
+/**
+ * Conversation items in the shape of the OpenAI Responses API input (message,
+ * input_image, function_call, function_call_output), kept vendor-neutral.
+ */
+export const InferenceItem = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('message'), role: z.enum(['person', 'creature']), text: z.string() }),
+  /** A person-selected image. `url` is a data: URL or same-origin media URL resolved by the adapter. */
+  z.object({ type: z.literal('image'), mediaId: Id, mime: z.string(), url: z.string() }),
+  z.object({ type: z.literal('tool_call'), callId: Id, capability: CapabilityName, args: z.unknown() }),
+  z.object({
+    type: z.literal('tool_result'),
+    callId: Id,
+    capability: CapabilityName,
+    ok: z.boolean(),
+    /** Validated result content (or failure) as JSON, plus provenance, for the model to cite. */
+    output: z.unknown(),
+  }),
+]);
+export type InferenceItem = z.infer<typeof InferenceItem>;
+
 export interface InferenceInput {
+  /** The current person message. */
   text: string;
+  /** Prior turns and this turn's tool calls/results, oldest first. Already filtered for consent to disclose. */
+  items: InferenceItem[];
+  /** Authorized retrieved records the model may cite by ID. */
   evidence: { id: string; text: string }[];
+  /** Ready tools the model may name. */
   tools: ToolDescription[];
-  /** An explicit control the person pressed. Providers must honour it as-is. */
+  /** An explicit control the person pressed. Providers must honour it as-is, on the first round only. */
   invoke?: { capability: CapabilityName; args: unknown };
+  /** 0 for the first call in a turn; incremented after each batch of tool results. */
+  round: number;
 }
 
-/** Normalizes model output into text or named tool proposals. Provider IDs stay inside the adapter. */
+/**
+ * Normalizes model output into text or named tool proposals. Provider IDs,
+ * keys and payload details stay inside the adapter (src/server/inference/).
+ * The host calls propose() again with tool results until a round proposes no
+ * tool call or the turn's call budget is spent.
+ */
 export interface InferenceProvider {
   readonly info: ProviderInfo;
   propose(input: InferenceInput, signal: AbortSignal): AsyncIterable<InferenceStep>;
@@ -488,7 +543,114 @@ export type HabitatSummary = z.infer<typeof HabitatSummary>;
 
 export const SessionInfo = z.object({
   habitat: HabitatSummary,
+  /** Every synthetic habitat the session may switch to. */
+  habitats: z.array(HabitatSummary),
   provider: ProviderInfo,
   organs: z.array(OrganDescription),
 });
 export type SessionInfo = z.infer<typeof SessionInfo>;
+
+/** POST /api/session/habitat: bind this session to another synthetic habitat. */
+export const SelectHabitatRequest = z.object({ habitatId: Id });
+export type SelectHabitatRequest = z.infer<typeof SelectHabitatRequest>;
+
+/** POST /api/habitat/reset: delete the current habitat's encounters, artifacts and exhibits and reseed it. */
+export const ResetResponse = z.object({ habitat: HabitatSummary, removed: z.object({ turns: z.number().int(), artifacts: z.number().int() }) });
+export type ResetResponse = z.infer<typeof ResetResponse>;
+
+// ---------------------------------------------------------------------------
+// HTTP API (same origin). Every route derives the habitat from the session.
+// ---------------------------------------------------------------------------
+
+export const ApiPaths = {
+  health: '/api/health', // GET
+  session: '/api/session', // GET -> SessionInfo
+  selectHabitat: '/api/session/habitat', // POST SelectHabitatRequest -> SessionInfo
+  resetHabitat: '/api/habitat/reset', // POST -> ResetResponse
+  turns: '/api/turns', // POST TurnRequest -> NDJSON TurnEvent stream
+  turn: '/api/turns/:turnId', // GET -> TurnRecord (durable recovery after reconnect)
+  encounter: '/api/encounter', // GET ?limit -> EncounterHistory (replay, no inference)
+  artifacts: '/api/artifacts', // GET -> { artifacts: StoredArtifact[] }
+  artifact: '/api/artifacts/:artifactId', // GET -> StoredArtifact
+  exhibits: '/api/exhibits', // GET -> ExhibitList; POST ExhibitSaveRequest -> StoredArtifact (kind exhibit)
+  exhibit: '/api/exhibits/:artifactId', // GET -> StoredArtifact (kind exhibit)
+  media: '/api/media', // POST multipart (field "file") -> MediaUploadResponse
+  mediaContent: '/api/media/:mediaId', // GET -> the bytes, same origin, habitat-scoped
+} as const;
+
+/** Error body for every non-2xx JSON response. */
+export const ApiError = z.object({ error: z.string(), message: z.string().optional(), issues: z.array(z.unknown()).optional() });
+export type ApiError = z.infer<typeof ApiError>;
+
+// --- encounter history and replay -----------------------------------------
+
+export const TurnMessage = z.object({ role: z.enum(['person', 'creature']), text: z.string(), at: IsoTime });
+export type TurnMessage = z.infer<typeof TurnMessage>;
+
+export const ToolCallRecord = z.object({
+  id: Id,
+  capability: CapabilityName,
+  args: z.unknown(),
+  status: z.enum(['running', 'completed', 'failed']),
+  provenance: Provenance.nullable(),
+  failure: Failure.nullable(),
+  startedAt: IsoTime,
+  completedAt: IsoTime.nullable(),
+});
+export type ToolCallRecord = z.infer<typeof ToolCallRecord>;
+
+/** A persisted turn: everything needed to replay it without a new model call. */
+export const TurnRecord = z.object({
+  id: Id,
+  habitatId: Id,
+  status: z.enum(['running', 'completed', 'failed']),
+  provider: ProviderInfo,
+  createdAt: IsoTime,
+  completedAt: IsoTime.nullable(),
+  messages: z.array(TurnMessage),
+  toolCalls: z.array(ToolCallRecord),
+  artifacts: z.array(StoredArtifact),
+});
+export type TurnRecord = z.infer<typeof TurnRecord>;
+
+/** Oldest first. */
+export const EncounterHistory = z.object({ habitatId: Id, turns: z.array(TurnRecord) });
+export type EncounterHistory = z.infer<typeof EncounterHistory>;
+
+// --- exhibits ----------------------------------------------------------------
+
+/** Save a sourced exhibit from stored image artifacts of this habitat. Items copy their source and credit. */
+export const ExhibitSaveRequest = z.object({
+  title: z.string().trim().min(1).max(200),
+  note: z.string().max(2000).optional(),
+  /** Stored artifact IDs (kind image) in display order. */
+  artifactIds: z.array(Id).min(1).max(24),
+  /** Optional per-item notes keyed by artifact ID. */
+  itemNotes: z.record(Id, z.string().max(1000)).optional(),
+});
+export type ExhibitSaveRequest = z.infer<typeof ExhibitSaveRequest>;
+
+export const ExhibitList = z.object({ exhibits: z.array(StoredArtifact) });
+export type ExhibitList = z.infer<typeof ExhibitList>;
+
+// --- media upload (contract; route owned by the media package) --------------
+
+export const MEDIA_LIMITS = {
+  still: { mimes: ['image/jpeg', 'image/png', 'image/webp'], maxBytes: 8 * 1024 * 1024 },
+  audio: { mimes: ['audio/webm', 'audio/ogg', 'audio/mp4', 'audio/mpeg', 'audio/wav'], maxBytes: 4 * 1024 * 1024, maxDurationMs: 15_000 },
+} as const;
+
+/** Multipart text fields sent with the file. The server strips image metadata before storing. */
+export const MediaUploadFields = z.object({
+  mediaKind: z.enum(['still', 'audio']),
+  alt: z.string().max(500).optional(),
+  /** Where the person got it: camera, microphone, screen, upload. */
+  capture: z.enum(['camera', 'microphone', 'screen', 'upload']),
+  /** Retain beyond the current operation. Default: hold only for this turn. */
+  retain: z.boolean().default(false),
+});
+export type MediaUploadFields = z.infer<typeof MediaUploadFields>;
+
+/** Response: a stored media artifact whose payload.ref is ApiPaths.mediaContent for its ID. */
+export const MediaUploadResponse = z.object({ mediaId: Id, stored: StoredArtifact });
+export type MediaUploadResponse = z.infer<typeof MediaUploadResponse>;
