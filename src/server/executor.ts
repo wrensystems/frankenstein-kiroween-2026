@@ -58,15 +58,33 @@ export async function execute(
     cache: deps.store.organCache(organ.name),
   };
 
+  // A write or delegation that stops without a verdict may still have happened upstream.
+  const hasEffect = organ.effect === 'write' || organ.effect === 'delegate';
+  const uncertain = (why: string) =>
+    fail({
+      state: 'uncertain_effect',
+      message: `${organ.title} ${why}; the action may or may not have happened.`,
+      nextStep: 'Check the effects ledger and reconcile with a read before trying again. Do not send it twice.',
+    });
+
+  const running = organ.run(args.data, ctx);
   let raw: unknown;
   try {
-    raw = await raceAbort(organ.run(args.data, ctx), signal);
+    raw = await raceAbort(running, signal);
   } catch (err) {
     if (err instanceof OrganFailure) return fail(err.failure);
     if (signal.aborted) {
-      return fail({ state: 'timeout', message: `${organ.title} did not answer within ${organ.timeoutMs} ms.` });
+      if (!hasEffect) return fail({ state: 'timeout', message: `${organ.title} did not answer within ${organ.timeoutMs} ms.` });
+      // Give the organ a short grace to record its own verdict (e.g. needs_review) and keep it.
+      const settled = await settleWithin(running, WRITE_GRACE_MS);
+      if (settled.kind === 'failure') return fail(settled.failure);
+      if (settled.kind !== 'value') return uncertain(`did not finish within ${organ.timeoutMs} ms`);
+      raw = settled.value;
+    } else if (hasEffect) {
+      return uncertain(`stopped with an unexpected error (${(err as Error).message})`);
+    } else {
+      return fail({ state: 'unavailable', message: `${organ.title} failed: ${(err as Error).message}` });
     }
-    return fail({ state: 'unavailable', message: `${organ.title} failed: ${(err as Error).message}` });
   }
 
   const envelope = OrganResult.safeParse(raw);
@@ -78,6 +96,27 @@ export async function execute(
     return fail({ state: 'invalid_result', message: `${organ.title} returned content outside its result schema.` });
   }
   return { ok: true, result: { ...envelope.data, content: content.data } };
+}
+
+/** How long a timed-out write/delegate organ may still take to report its own outcome. */
+export const WRITE_GRACE_MS = 2000;
+
+type Settled = { kind: 'value'; value: unknown } | { kind: 'failure'; failure: Failure } | { kind: 'error' } | { kind: 'pending' };
+
+function settleWithin(p: Promise<unknown>, ms: number): Promise<Settled> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve({ kind: 'pending' }), ms);
+    p.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve({ kind: 'value', value });
+      },
+      (err) => {
+        clearTimeout(timer);
+        resolve(err instanceof OrganFailure ? { kind: 'failure', failure: err.failure } : { kind: 'error' });
+      },
+    );
+  });
 }
 
 function fail(failure: Failure): Outcome {

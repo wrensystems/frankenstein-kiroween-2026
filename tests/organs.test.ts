@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { Artifact, OrganResult, type Organ } from '../src/shared/contracts';
+import { Artifact, OrganFailure, OrganResult, type Organ } from '../src/shared/contracts';
 import { execute } from '../src/server/executor';
 import { Registry, discoverOrgans } from '../src/server/registry';
 import { openStore } from '../src/server/store';
@@ -32,6 +32,49 @@ describe('organ registry contract', () => {
     };
     const out = await execute({ registry: new Registry([slow]), store: openStore(':memory:') }, { capability: 'slow.read', args: { q: 'x' } }, host(new Date()));
     expect(out).toMatchObject({ ok: false, failure: { state: 'timeout' } });
+  });
+
+  describe('writes that time out', () => {
+    const write = (run: Organ<{ q: string }, unknown>['run'], result: z.ZodType = z.unknown()): Organ<{ q: string }, unknown> => ({
+      name: 'task.create', title: 'Tasks', description: 't', effect: 'write', args: z.object({ q: z.string() }), result,
+      allowedTargets: [], requiredGrants: [], dataClasses: [], timeoutMs: 20, artifactKinds: ['task'],
+      connection: () => ({ state: 'ready' }),
+      run,
+    });
+    const call = (o: Organ<{ q: string }, unknown>) =>
+      execute({ registry: new Registry([o]), store: openStore(':memory:') }, { capability: o.name, args: { q: 'x' } }, host(new Date()));
+
+    it('reports an uncertain effect, not a plain timeout, when the write never settles', async () => {
+      const out = await call(write(() => new Promise(() => {})));
+      expect(out).toMatchObject({ ok: false, failure: { state: 'uncertain_effect' } });
+      if (!out.ok) expect(out.failure.nextStep).toMatch(/effects ledger/);
+    }, 10_000);
+
+    it('keeps a needs_review verdict the organ reports after the timeout', async () => {
+      const verdict = { state: 'uncertain_effect' as const, message: 'Todoist did not confirm; needs review.', nextStep: 'Open the task list to check.' };
+      const out = await call(write(() => new Promise((_, reject) => setTimeout(() => reject(new OrganFailure(verdict)), 60))));
+      expect(out).toEqual({ ok: false, failure: verdict });
+    });
+
+    it('keeps a needs_review result the organ returns after the timeout', async () => {
+      const late = {
+        content: { status: 'needs_review' },
+        artifacts: [{
+          id: 'task', kind: 'task', title: 'Fix the clock',
+          payload: { content: 'Fix the clock', status: 'needs_review' },
+          provenance: { source: { name: 'Todoist' }, retrievedAt: new Date().toISOString(), rights: { status: 'owner', credit: 'Your task' }, sensitivity: 'personal', dataOrigin: 'fictional', execution: 'simulated' },
+        }],
+        provenance: { source: { name: 'Todoist' }, retrievedAt: new Date().toISOString(), rights: { status: 'owner', credit: 'Your task' }, sensitivity: 'personal', dataOrigin: 'fictional', execution: 'simulated' },
+      };
+      const out = await call(write(() => new Promise((resolve) => setTimeout(() => resolve(late as never), 60))));
+      expect(out.ok).toBe(true);
+      if (out.ok) expect(out.result.artifacts[0]).toMatchObject({ kind: 'task', payload: { status: 'needs_review' } });
+    });
+
+    it('treats an unexpected error from a write as uncertain', async () => {
+      const out = await call(write(async () => { throw new Error('socket hang up'); }));
+      expect(out).toMatchObject({ ok: false, failure: { state: 'uncertain_effect' } });
+    });
   });
 
   it('refuses an organ that is not ready, with its next step', async () => {
