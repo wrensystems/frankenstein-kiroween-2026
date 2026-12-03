@@ -96,11 +96,11 @@ describe('memory seam: claims, links, FTS5', () => {
     expect(a.links([x.id])).toHaveLength(1);
   });
 
-  it('installs an honest empty recall until the memory lane lands', async () => {
+  it('loads the memory lane recall (ready) and finds nothing in a habitat with no claims', async () => {
     const { store } = clockedStore();
     const recall = loadRecall(store, () => new Date(T0));
-    expect(recall.ready).toBe(false);
-    expect(await recall.retrieve('hab_a', { text: 'tea' })).toMatchObject({ habitatId: 'hab_a', claims: [], query: { at: T0, forProvider: false } });
+    expect(recall.ready).toBe(true);
+    expect(await recall.retrieve('hab_a', { text: 'tea' })).toMatchObject({ habitatId: 'hab_a', claims: [], query: { forProvider: false } });
   });
 });
 
