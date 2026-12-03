@@ -209,6 +209,8 @@ describe('work seam: intentions, leased jobs, invitations', () => {
     expect(w.dueInvitations(new Date(Date.parse(T0) + 3_600_000).toISOString())).toHaveLength(2);
     const shown = w.setInvitationStatus(first.invitation.id, 'shown');
     expect(shown.shownAt).not.toBeNull();
+    // A shown invitation stays listed until the person answers it.
+    expect(w.dueInvitations(new Date(Date.parse(T0) + 3_600_000).toISOString())).toHaveLength(2);
     expect(w.lastInvitationFor('aurora')?.id).toBe(first.invitation.id);
     expect(() => w.setInvitationStatus(first.invitation.id, 'snoozed')).toThrow(/until/);
 

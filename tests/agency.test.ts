@@ -204,6 +204,25 @@ describe('standing intention: a returning dream motif from memory claims', () =>
   });
 });
 
+describe('standing intention: the motif follows the intention\'s own words', () => {
+  it('names the short word the person asked about, not the most recent repeated word', async () => {
+    const { store, host, clock } = setup();
+    const svc = await started(host, 'w1');
+    const m = store.memory(H);
+    m.add(claim('An owl on the mantel and a blue door.', '2026-11-20T07:00:00.000Z'));
+    const b = m.add(claim('The owl again, and the blue door open.', '2026-11-25T07:00:00.000Z'));
+    m.add(claim('A blue door once more at the end of the street.', '2026-12-02T07:00:00.000Z'));
+    store.work(H).addIntention('ses_test', { ...skyIntention(), watch: null, allowedCapabilities: [], trigger: { kind: 'change', domain: 'dreams', description: 'new dream entries' }, outcome: 'Tell me if the owl keeps coming back' });
+    clock.now = new Date('2026-12-04T20:10:00.000Z');
+    for (const i of store.work(H).listIntentions()) store.work(H).setNextCheck(i.id, clock.now.toISOString());
+    await svc.tick();
+    const [inv] = store.work(H).listInvitations();
+    expect(inv).toMatchObject({ changeKey: `motif:owl|${b.id}` });
+    expect(inv!.question).toMatch(/"owl" is back: 2 of your entries/);
+    await svc.stop();
+  });
+});
+
 describe('research delegation: a resumable child job with its own budget', () => {
   const researchIntention = (): IntentionInput => ({
     outcome: 'Find out what owls look like in art and in the field',

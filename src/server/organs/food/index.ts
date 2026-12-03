@@ -84,7 +84,9 @@ const Upstream = z.object({
   nutriments: z.record(z.string(), z.unknown()).optional(),
 });
 const BarcodeBody = z.object({ status: z.number().optional(), product: Upstream.optional() });
-const SearchBody = z.object({ count: z.number().optional(), products: z.array(Upstream).default([]) });
+// Open Food Facts sends `count` as a number for some searches and a string ("1096") for others.
+const Count = z.union([z.number(), z.string().regex(/^\d+$/).transform(Number)]);
+const SearchBody = z.object({ count: Count.optional(), products: z.array(Upstream).default([]) });
 
 const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
 const text = (s: string | undefined) => (s?.trim() ? s.trim() : undefined);

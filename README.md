@@ -20,6 +20,8 @@ The server listens on loopback only. A non-loopback `HOST` needs `FRANKENSTEIN_H
 
 The database lives outside the repository: `%LOCALAPPDATA%\frankenstein` on Windows, `~/.local/share/frankenstein` elsewhere, or `FRANKENSTEIN_DATA_DIR`. A restart keeps the old conversation. To try the app from a clean start without touching that data, point `FRANKENSTEIN_DATA_DIR` at an empty scratch folder (for example `FRANKENSTEIN_DATA_DIR=/tmp/frank-scratch pnpm start`, or `$env:FRANKENSTEIN_DATA_DIR='C:\temp\frank-scratch'` in PowerShell) and delete the folder afterwards.
 
+Two things do **not** follow `FRANKENSTEIN_DATA_DIR`. Notes you approve are written as Markdown files to `%LOCALAPPDATA%\frankenstein\workspace\<habitat>\` (`~/.local/share/frankenstein/workspace/<habitat>/` elsewhere); `FRANKENSTEIN_WORKSPACE_ROOT` moves that folder, and it must be outside the repository. The US$10 spend ledger is `%LOCALAPPDATA%\frankenstein\provider-budget.sqlite` (`~/.local/share/frankenstein/provider-budget.sqlite` elsewhere), shared by every data folder on this machine. For a scratch run, also set `FRANKENSTEIN_WORKSPACE_ROOT` to an empty folder and delete it afterwards. Keep the ledger: it holds your real spending ceiling.
+
 To return one habitat to its starting history, click the habitat name in the page header, then **Start over...**, then confirm.
 
 Inference defaults to a labelled fixture that calls no model; type a subject and press **Museum search**.

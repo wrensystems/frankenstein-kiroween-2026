@@ -242,6 +242,7 @@ export function App() {
             tail={
               <Invitations
                 invitations={visibleInvitations(background.invitations, new Date())}
+                held={background.held}
                 quiet={background.quiet}
                 inQuiet={inQuietHours(background.quiet, session.habitat.zone, new Date())}
                 onAnswered={(answer, invitation) => {

@@ -23,9 +23,9 @@ export function SpendNote({ provider, refreshKey }: { provider: ProviderInfo; re
   const live = provider.kind === 'live';
 
   useEffect(() => {
-    if (!live) return;
     let on = true;
-    void Promise.allSettled([fetchInferenceBudget(), listGrants()]).then(([b, g]) => {
+    // The fixture build has no grants to read; the ceiling and the amount spent are still the app's own record.
+    void Promise.allSettled([fetchInferenceBudget(), live ? listGrants() : Promise.resolve({ grants: [] })]).then(([b, g]) => {
       if (!on) return;
       const now = Date.now();
       const mine =
@@ -39,8 +39,16 @@ export function SpendNote({ provider, refreshKey }: { provider: ProviderInfo; re
     };
   }, [live, provider.id, refreshKey]);
 
-  if (!live) return null;
   const { budget, grant } = money;
+  if (!live) {
+    if (!budget) return null;
+    return (
+      <p className="presence__spend">
+        <span className="sr-only">Spending: </span>
+        {usd(budget.spentUsd)} spent of the {usd(budget.maxUsd)} ceiling. This build calls no model.
+      </p>
+    );
+  }
   if (budget?.exhausted) {
     return <p className="presence__spend" role="status">Spending is paused: a charge went over what was held. Nothing more goes to the model until you review it.</p>;
   }

@@ -150,7 +150,9 @@ const organ: Organ<Args, Content> = {
 
 function safeOrigin(url: string): string {
   try {
-    return new URL(url).origin;
+    const u = new URL(url);
+    // file: and javascript: addresses have the origin "null"; name the kind of address instead.
+    return u.origin === 'null' ? `A ${u.protocol} address` : u.origin;
   } catch {
     return 'an unreadable address';
   }

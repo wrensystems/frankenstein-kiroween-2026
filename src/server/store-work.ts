@@ -206,7 +206,7 @@ export function workStore(db: Db, habitatId: string, iso: () => string): WorkSto
       return (
         db
           .prepare(
-            `SELECT * FROM invitations WHERE habitat_id = ? AND (status = 'pending' OR (status = 'snoozed' AND snoozed_until <= ?))
+            `SELECT * FROM invitations WHERE habitat_id = ? AND (status IN ('pending', 'shown') OR (status = 'snoozed' AND snoozed_until <= ?))
                AND (expires_at IS NULL OR expires_at > ?)
              ORDER BY created_at, rowid`,
           )

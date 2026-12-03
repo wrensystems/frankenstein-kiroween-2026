@@ -103,6 +103,14 @@ describe('food.lookup', () => {
     expect(p.nutrients.find((n: any) => n.key === 'energy-kcal')).toMatchObject({ per100: 50, unit: 'kcal' });
   });
 
+  it('accepts a search count sent as a string, as Open Food Facts does for some queries', async () => {
+    store = openStore(':memory:');
+    const asString = (async () => json({ ...OATS.response, count: String(OATS.response.count ?? 1096) })) as unknown as typeof fetch;
+    const c = good(await lookup({ query: 'nutella' }, asString)).content as any;
+    expect(c.mode).toBe('search');
+    expect(c.total).toBe(Number(OATS.response.count ?? 1096));
+  });
+
   it('does not guess a basis it was not given', async () => {
     store = openStore(':memory:');
     const bare = (async () => json({ status: 1, product: { code: '4000000000024', product_name: 'Bare', nutriments: { fat_100g: 1 } } })) as unknown as typeof fetch;
