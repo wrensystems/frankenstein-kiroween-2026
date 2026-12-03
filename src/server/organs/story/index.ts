@@ -17,7 +17,7 @@ const STEPS = 3;
 const NOTICE = 'This is a story. Every choice in it is a game choice, not advice and not an act in the world.';
 
 const Args = z.object({
-  seed: z.string().trim().min(1).max(500).describe('What the story is about: a theme, an artwork title, a dream motif'),
+  seed: z.string().trim().min(1).max(200).describe('What the story is about: a theme, an artwork title, a dream motif'),
   seedOrigin: z.enum(['fictional', 'owner', 'public']).default('owner').describe('Where the seed text came from'),
   path: z
     .array(z.number().int().min(0).max(2))
@@ -123,7 +123,7 @@ const story: Organ<z.infer<typeof Args>, z.infer<typeof Content>> = {
   requiredGrants: [],
   dataClasses: [],
   timeoutMs: 2000,
-  artifactKinds: ['text'],
+  artifactKinds: ['story'],
   connection: () => ({ state: 'ready' }),
 
   async run({ seed, seedOrigin, path }, ctx) {
@@ -136,11 +136,14 @@ const story: Organ<z.infer<typeof Args>, z.infer<typeof Content>> = {
     const done = path.length === STEPS;
 
     let text: string;
+    /** The story itself, without the choice list and the notice: the renderer shows those its own way. */
+    let narrative: string;
     let choices: z.infer<typeof Choice>[] = [];
     let ending: z.infer<typeof Content>['ending'];
     if (!done) {
       const prompt = f(frame.prompts[path.length]!);
       const body = path.length === 0 ? `${f(frame.setup)} ${prompt}` : `${lead}${prompt}`;
+      narrative = body;
       choices = offered(frame, path).map((o, index) => ({ index, label: f(o.label), value: o.value, path: [...path, index] }));
       text = [`${title}. Step ${path.length + 1} of ${STEPS}.`, body, ...choices.map((c) => `Game choice ${c.index + 1}: ${c.label}`), NOTICE].join('\n\n');
     } else {
@@ -148,6 +151,7 @@ const story: Organ<z.infer<typeof Args>, z.infer<typeof Content>> = {
       const top = dominant(values);
       const endTitle = last!.end!;
       ending = { title: endTitle, values, dominantValue: top, reflection: REFLECTION[top], openQuestion: f(frame.open) };
+      narrative = [`${lead}Ending: ${endTitle}.`, `Looking back, your choices leaned toward ${values.join(', then ')}. ${ending.reflection} ${ending.openQuestion}`].join('\n\n');
       text = [
         `${title}. The end.`,
         `${lead}Ending: ${endTitle}.`,
@@ -169,15 +173,24 @@ const story: Organ<z.infer<typeof Args>, z.infer<typeof Content>> = {
       note: 'Generated locally from the seed and the choices made. A story, and every choice in it a game choice.',
     };
     const stepId = done ? 'ending' : `step-${path.length + 1}`;
+    /** The node reached after the first `n` choices of this path. */
+    const nodeIdOf = (n: number) => `${fingerprint}-${path.slice(0, n).join('') || 'start'}`;
     return {
       content: { fiction: true as const, notice: NOTICE, seed, fingerprint, title, stepId, stepNumber: Math.min(path.length + 1, STEPS), totalSteps: STEPS, path, text, choices, ending },
       artifacts: [
         {
-          id: `story-${fingerprint}-${path.join('') || 'start'}`,
-          kind: 'text' as const,
+          id: nodeIdOf(path.length),
+          kind: 'story' as const,
           title: done ? `${title}: ${ending!.title}` : title,
-          // Plain, not markdown: the seed is the caller's text and must never become a link or an image.
-          payload: { format: 'plain' as const, body: text },
+          // The seed is the story's id: seed + path is all that is needed to ask for any step again. The renderer shows text as text, never as markup.
+          payload: {
+            storyId: seed,
+            nodeId: nodeIdOf(path.length),
+            text: narrative,
+            choices: choices.map((c) => ({ id: String(c.index), label: c.label })),
+            path: path.map((n, i) => ({ nodeId: nodeIdOf(i), choiceId: String(n) })),
+            ending: done,
+          },
           provenance,
         },
       ],

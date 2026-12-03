@@ -24,11 +24,11 @@ async function walk(seed: string, path: number[] = []): Promise<{ path: number[]
 }
 
 describe('story.dilemma', () => {
-  it('is registered, local, and returns plain text with original rights', async () => {
+  it('is registered, local, and returns a story artifact with original rights', async () => {
     expect(deps.registry.names()).toContain('story.dilemma');
     const r = await step('lantern study');
     expect(r.provenance).toMatchObject({ execution: 'local', rights: { status: 'original' } });
-    expect(r.artifacts[0]).toMatchObject({ kind: 'text', payload: { format: 'plain' } });
+    expect(r.artifacts[0]).toMatchObject({ kind: 'story', payload: { storyId: 'lantern study', ending: false } });
   });
 
   it('gives the same step for the same seed and path, whatever the capitals or spacing of the seed', async () => {
@@ -127,9 +127,32 @@ describe('story.dilemma', () => {
     expect(tooLong.ok).toBe(false);
   });
 
+  it('puts the story id, the node, the path so far and the end in the story payload, and the choices lead on', async () => {
+    type P = { storyId: string; nodeId: string; text: string; choices: { id: string; label: string }[]; path: { nodeId: string; choiceId: string }[]; ending: boolean };
+    const payload = (r: { artifacts: { payload: unknown }[] }) => r.artifacts[0]!.payload as P;
+    const start = payload(await step('lantern study'));
+    expect(start.path).toEqual([]);
+    expect(start.choices).toHaveLength(3);
+    expect(start.text).not.toMatch(/Game choice|game choice, not advice/); // the renderer labels the choices itself
+    // What a renderer does: path so far + the chosen id, sent back with the story id.
+    const second = payload(await step(start.storyId, [Number(start.choices[1]!.id)]));
+    expect(second.path).toEqual([{ nodeId: start.nodeId, choiceId: '1' }]);
+    expect(second.nodeId).not.toBe(start.nodeId);
+    const last = payload(await step(start.storyId, [1, Number(second.choices[0]!.id), 0]));
+    expect(last).toMatchObject({ ending: true, choices: [] });
+    expect(last.path).toHaveLength(3);
+    expect(last.text).toMatch(/Ending: .+\.\n\nLooking back/);
+  });
+
+  it('accepts a seed of 200 characters and no more (it is the story id)', async () => {
+    expect(c(await step('a'.repeat(200))).choices).toHaveLength(3);
+    const out = await execute(deps, { capability: 'story.dilemma', args: { seed: 'a'.repeat(201) } }, host(NOW));
+    expect(out).toMatchObject({ ok: false, failure: { state: 'invalid_arguments' } });
+  });
+
   it('keeps the seed out of markup and carries its origin in provenance', async () => {
     const r = await step('![x](http://example.invalid/a.png) <script>', [], { seedOrigin: 'fictional' });
-    expect(r.artifacts[0]).toMatchObject({ payload: { format: 'plain' }, provenance: { dataOrigin: 'fictional' } });
+    expect(r.artifacts[0]).toMatchObject({ kind: 'story', provenance: { dataOrigin: 'fictional' } });
     expect(c(r).text).not.toMatch(/[<>]/);
   });
 });
