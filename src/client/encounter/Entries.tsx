@@ -1,5 +1,6 @@
 import { Meta } from '../components/Meta';
-import { clock } from '../components/format';
+import { EXECUTION, clock } from '../components/format';
+import type { Execution } from '../../shared/contracts';
 import type { Entry } from './state';
 
 type StepEntry = Extract<Entry, { kind: 'step' }>;
@@ -43,11 +44,14 @@ const SHOW = (v: unknown) => (typeof v === 'string' ? v : JSON.stringify(v));
 export function ApprovalCard({
   entry,
   title,
+  destination,
   onApprove,
   onDecline,
 }: {
   entry: ApprovalEntry;
   title: string;
+  /** How the destination really runs, so a fixture is never mistaken for a real account. */
+  destination?: { mode: Execution; hosts?: string };
   onApprove(): void;
   onDecline(): void;
 }) {
@@ -66,6 +70,16 @@ export function ApprovalCard({
       <p className="approval__what">
         I would {verb} <code>{record.target}</code>. Nothing has been sent yet.
       </p>
+      {destination && destination.mode !== 'local' ? (
+        <p className="approval__where">
+          <span className="tag" data-exec={destination.mode}>
+            <span aria-hidden="true">{EXECUTION[destination.mode].glyph}</span> {EXECUTION[destination.mode].label}
+          </span>{' '}
+          {destination.mode === 'simulated'
+            ? `${destination.hosts ?? 'The service'} is not contacted. If you approve, nothing is saved in a real account.`
+            : `This goes to the real service${destination.hosts ? ` at ${destination.hosts}` : ''}.`}
+        </p>
+      ) : null}
       {payload.length ? (
         <dl className="approval__payload">
           {payload.map(([k, v]) => (

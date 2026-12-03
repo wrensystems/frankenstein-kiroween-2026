@@ -4,6 +4,7 @@
   "dataOrigin": "fictional",
   "city": "Halifax",
   "zone": "America/Halifax",
+  "place": { "latitudeDeg": 44.65, "longitudeDeg": -63.57 },
   "description": "A synthetic habitat for an invented retired ferry mechanic in a public city. Every record here is fictional.",
   "history": [
     {

@@ -62,7 +62,7 @@ function build(
   const m = mode();
   const env: ConnectorEnv = { mode: m, now };
   const transport = (): Transport => {
-    if (m === 'fixture') return new FixtureTransport(service, options.scripts?.[service]);
+    if (m === 'fixture') return new FixtureTransport(service, options.scripts?.[service], now);
     const t = token();
     if (!t) throw new ConnectorError('unlinked', `${label} is not linked.`, false);
     return new StreamableHTTPClientTransport(new URL(endpoint), { requestInit: { headers: { authorization: `Bearer ${t}` } } });
@@ -88,7 +88,7 @@ export function underself(): UnderSelfAdapter {
       'UnderSelf',
       UNDERSELF_ENDPOINT,
       UNDERSELF_OPERATIONS,
-      'Link UnderSelf in Settings with a read-and-record connection key.',
+      'Set FRANKENSTEIN_UNDERSELF_KEY to a read-and-record connection key and restart (see "Live services" in the README).',
       'Reconnect UnderSelf and approve access again.',
       () => options.tokens?.underself ?? process.env.FRANKENSTEIN_UNDERSELF_KEY,
     );
@@ -103,7 +103,7 @@ export function todoist(): TodoistAdapter {
       'Todoist',
       TODOIST_ENDPOINT,
       TODOIST_OPERATIONS,
-      'Link Todoist in Settings and choose the dedicated project.',
+      'Set FRANKENSTEIN_TODOIST_TOKEN and FRANKENSTEIN_TODOIST_PROJECT and restart (see "Live services" in the README).',
       'Reconnect Todoist and approve access again.',
       () => options.tokens?.todoist ?? process.env.FRANKENSTEIN_TODOIST_TOKEN,
     );

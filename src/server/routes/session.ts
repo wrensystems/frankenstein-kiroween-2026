@@ -1,12 +1,13 @@
 import type { FastifyPluginAsync } from 'fastify';
 import { ApiPaths, ResetResponse, SelectHabitatRequest, SessionInfo } from '../../shared/contracts';
-import { resetHabitat } from '../seed';
+import { habitatFixtures, resetHabitat } from '../seed';
 
 const session: FastifyPluginAsync = async (app) => {
   const info = async (habitatId: string) => {
     const { store, registry, provider } = app.frank;
-    const habitat = store.getHabitat(habitatId);
-    if (!habitat) return undefined;
+    const stored = store.getHabitat(habitatId);
+    if (!stored) return undefined;
+    const habitat = { ...stored, place: habitatFixtures().find((f) => f.id === habitatId)?.place };
     return SessionInfo.parse({ habitat, habitats: store.listHabitats(), provider: provider.info, organs: await registry.describe() });
   };
 

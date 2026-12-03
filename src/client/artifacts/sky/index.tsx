@@ -219,7 +219,7 @@ const SkyArtifact: ArtifactRenderer<'sky'> = ({ artifact }) => {
         <h4 id={`${id}-sum`}>Text summary</h4>
         <p>{payload.summary}</p>
       </section>
-      <Provenance provenance={artifact.provenance} />
+      <Provenance provenance={artifact.provenance} zone={payload.zone} />
     </figure>
   );
 };

@@ -27,6 +27,8 @@ export interface Schema {
 export interface FormContext {
   /** The habitat's IANA zone, offered for any field described as a time zone. */
   zone: string;
+  /** The habitat's city, offered for any place field (latitude and longitude). */
+  place?: { name: string; latitudeDeg: number; longitudeDeg: number };
   /** Local calendar date and clock time, for date and time fields. */
   today: string;
   now: string;
@@ -38,7 +40,12 @@ const DATE = '^\\d{4}-\\d{2}-\\d{2}$';
 const isDate = (s: Schema) => s.pattern === DATE;
 const isTime = (s: Schema) => !!s.pattern && /\[01\]\\d\|2\[0-3\]/.test(s.pattern);
 const typeOf = (s: Schema) => (Array.isArray(s.type) ? s.type[0] : s.type);
-const label = (key: string) => key.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/^./, (c) => c.toUpperCase());
+const label = (key: string) =>
+  key
+    .replace(/([a-z])([A-Z])/g, '$1 $2')
+    .replace(/^./, (c) => c.toUpperCase())
+    .replace(/ Deg$/, ' (degrees)')
+    .replace(/ M$/, ' (metres)');
 
 /** Can this schema be filled in by the form? Otherwise the faculty is for a model or a person with an ID to call. */
 export function formable(schema: Schema): boolean {
@@ -63,6 +70,12 @@ function initial(s: Schema, ctx: FormContext, own: boolean): unknown {
   if (t === 'object') {
     const out: Values = {};
     for (const [k, p] of Object.entries(s.properties ?? {})) if (supported(p)) out[k] = initial(p, ctx, (s.required ?? []).includes(k));
+    // A place (latitude and longitude) starts on the habitat's own city.
+    if (ctx.place && s.properties?.latitudeDeg && s.properties.longitudeDeg) {
+      out.latitudeDeg = ctx.place.latitudeDeg;
+      out.longitudeDeg = ctx.place.longitudeDeg;
+      if (s.properties.name) out.name = ctx.place.name;
+    }
     return out;
   }
   if (s.default !== undefined) return s.default;
@@ -109,7 +122,8 @@ function Field({
 }) {
   const id = `${parent}-${name}`;
   const t = typeOf(schema);
-  const hint = schema.description ? <span className="argsform__hint">{schema.description}</span> : null;
+  const minNote = schema.minLength && schema.minLength > 1 ? `At least ${schema.minLength} characters.` : '';
+  const hint = schema.description || minNote ? <span className="argsform__hint">{[schema.description, minNote].filter(Boolean).join(' ')}</span> : null;
   const text = label(name) + (required ? '' : ' (optional)');
 
   if (t === 'object') {

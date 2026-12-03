@@ -58,6 +58,7 @@ const ExhibitArtifact: ArtifactRenderer<'exhibit'> = ({ artifact, stored }) => {
               title={item.title}
               headingLevel={3}
               image={item.image}
+              embed={item.embed}
               credit={item.credit}
               source={item.source}
               link={item.source.url}

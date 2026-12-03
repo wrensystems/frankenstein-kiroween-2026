@@ -4,6 +4,7 @@
   "dataOrigin": "fictional",
   "city": "Chicago",
   "zone": "America/Chicago",
+  "place": { "latitudeDeg": 41.88, "longitudeDeg": -87.63 },
   "description": "A synthetic habitat for an invented night baker in a public city. Every record here is fictional.",
   "history": [
     {
