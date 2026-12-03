@@ -1,4 +1,4 @@
-import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, rmdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, rmdirSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
@@ -184,7 +184,12 @@ describe('escape attempts against the organs', () => {
     try {
       expect(await reached(join(link, 'sub'))).toBe(false); // a junction that leads into the repo
     } finally {
-      rmdirSync(link); // drop the link itself first, so cleanup can never walk into the repo
+      // Drop the link itself first, so cleanup can never walk into the repo. A Windows junction goes with rmdir, a Linux symlink with unlink.
+      try {
+        rmdirSync(link);
+      } catch {
+        unlinkSync(link);
+      }
     }
     expect(await reached('relative/folder')).toBe(false);
     expect(existsSync(join(repo, 'notes-inside-repo'))).toBe(false);
