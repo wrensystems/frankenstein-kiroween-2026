@@ -3,8 +3,9 @@ import { z } from 'zod';
 import { CapabilityName, ResearchAssignmentRequest, SourceIdentity, type JobRecord } from '../../shared/contracts';
 import type { Registry } from '../registry';
 import type { Store } from '../store';
+import { pauseIfEvidenceGone } from './checks';
 import { changeKey, offerOnce } from './invite';
-import { jobHost, type JobContext, type JobOutcome } from './types';
+import { LeaseLost, jobHost, type JobContext, type JobOutcome } from './types';
 
 /**
  * research.assignment: a bounded, persistent research job, the child of one
@@ -12,9 +13,9 @@ import { jobHost, type JobContext, type JobOutcome } from './types';
  * question, checkpoints after each answer, and ends in a `research` artifact
  * with citations, offered later as an invitation.
  *
- * It is a separate job in the same server process and the same executor, not a
- * different runtime or model. No model is called, so it spends nothing; it
- * resumes from its checkpoint after a restart without any provider conversation.
+ * It is its own job in this app's background work lane, through the same
+ * executor, with no separate model or runtime. No model is called, so it spends
+ * nothing; it resumes from its checkpoint without any provider conversation.
  */
 
 const Done = z.object({
@@ -51,6 +52,10 @@ export function assignResearch(store: Store, registry: Registry, habitatId: stri
     const organ = registry.get(cap);
     if (!organ) return { ok: false, message: `No organ provides ${cap}.` };
     if (organ.effect !== 'read' && organ.effect !== 'compute') return { ok: false, message: `${cap} is a ${organ.effect}; research only reads.` };
+    // Public sources only: the question may leave the machine as a public query, nothing else, and no private grant.
+    if (!organ.dataClasses.length || organ.dataClasses.some((d) => d !== 'public_query') || organ.requiredGrants.length) {
+      return { ok: false, message: `${cap} is not a public source (it sends ${organ.dataClasses.join(', ') || 'nothing'}${organ.requiredGrants.length ? ` and needs ${organ.requiredGrants.join(', ')}` : ''}).` };
+    }
     const schema = z.toJSONSchema(organ.args, { io: 'input', unrepresentable: 'any' }) as { properties?: Record<string, { type?: string }> };
     if (schema.properties?.query?.type !== 'string') return { ok: false, message: `${cap} cannot be asked a free-text question.` };
     const args = { query: req.question };
@@ -78,6 +83,8 @@ export async function researchAssignment(job: JobRecord, ctx: JobContext): Promi
   // The parent's scope may have narrowed since the assignment; the child never exceeds it.
   const outside = cp.steps.find((s) => !intention.allowedCapabilities.includes(s.capability));
   if (outside) return { status: 'failed', error: `${outside.capability} is no longer allowed by the intention` };
+  const gone = pauseIfEvidenceGone(ctx, intention);
+  if (gone) return { status: 'failed', error: gone };
 
   const startedAt = cp.startedAt ?? ctx.now().toISOString();
   if (!cp.startedAt && !ctx.checkpoint({ ...cp, startedAt })) return { status: 'abandoned' };
@@ -88,6 +95,11 @@ export async function researchAssignment(job: JobRecord, ctx: JobContext): Promi
     if (cp.done.some((d) => d.capability === step.capability)) continue; // resumed: already answered before the restart
     if (cp.done.length >= cp.budget.maxCalls || ctx.now().getTime() >= deadline) break;
     if (!ctx.heartbeat()) return { status: 'abandoned' };
+    // Grant and evidence are checked again right before every call, including after a resume.
+    const current = work.getIntention(intention.id);
+    if (!current || current.status !== 'active') return { status: 'failed', error: `parent intention is ${current?.status ?? 'missing'}` };
+    const goneNow = pauseIfEvidenceGone(ctx, current);
+    if (goneNow) return { status: 'failed', error: goneNow };
     const host = jobHost(job, intention, ctx.now(), Math.max(1, deadline - ctx.now().getTime()), { maxCalls: 1, maxCostUsd: 0 });
     const out = await ctx.execute({ capability: step.capability, args: step.args }, host, ctx.signal);
     if (ctx.signal.aborted) return { status: 'abandoned' }; // stopped mid-call: nothing is recorded, the step runs again
@@ -108,47 +120,75 @@ export async function researchAssignment(job: JobRecord, ctx: JobContext): Promi
   return finish(job, cp, ctx);
 }
 
+/** Honest label for how this job ran. */
+export const RESEARCH_RUN_NOTE = "Ran in this app's background work lane, as its own job through the same executor, with no separate model or runtime. No model was used.";
+
+/**
+ * Store the result, offer it and finish the job in ONE transaction under the
+ * current lease. A stale worker (lease lost) writes nothing. The artifact has a
+ * stable key derived from the job ID, so a retried finalize reuses it instead
+ * of storing a second one.
+ */
 function finish(job: JobRecord, cp: ResearchCheckpoint, ctx: JobContext): JobOutcome {
   const answered = cp.done.filter((d) => d.ok && d.items.length);
   const habitat = ctx.store.getHabitat(job.habitatId)!;
   const status = answered.length >= 2 ? 'done' : 'failed';
   const summary = compare(cp, answered);
-  const stored = ctx.store.insertArtifact(
-    {
-      id: 'research',
-      kind: 'research',
-      title: `Research: ${cp.question}`,
-      payload: {
-        question: cp.question,
-        status,
-        jobId: job.id,
-        summary,
-        findings: answered.map((d) => ({ text: `${d.source} (${d.execution}, ${d.retrievedAt}): ${d.items.map((i) => i.title).join('; ')}`, citations: d.items.map((i) => i.source) })),
-      },
-      provenance: {
-        source: { name: 'Frankenstein research job', upstreamId: job.id },
-        retrievedAt: ctx.now().toISOString(),
-        rights: { status: 'original', credit: 'Side-by-side written by Frankenstein; each finding cites its own source.' },
-        sensitivity: 'personal',
-        dataOrigin: habitat.dataOrigin,
-        execution: 'local',
-        note: 'Ran as a separate background job in the same server process (not a different runtime or model). No model was used.',
-      },
-    },
-    { habitatId: job.habitatId },
-  );
-  const offer = offerOnce(ctx.store, job.habitatId, {
-    intentionId: job.intentionId,
-    jobId: job.id,
-    subject: `research:${job.id}`,
-    changeKey: changeKey('research-done', job.id),
-    question: status === 'done' ? `The research on "${cp.question}" is back: ${answered.map((d) => d.source).join(' and ')} side by side. Want to open it?` : `The research on "${cp.question}" ran out before two sources answered. Shall I try again later?`,
-    reason: `You asked me to look into "${cp.question}". It ran as a separate background job in this server, with ${cp.done.length} of ${cp.budget.maxCalls} calls and no model.`,
-    evidenceRefs: [stored.artifact.id],
-  });
-  return status === 'done'
-    ? { status: 'succeeded', result: { artifactId: stored.artifact.id, invitationId: offer.invitation?.id ?? null } }
-    : { status: 'failed', error: `fewer than two sources answered (artifact ${stored.artifact.id})` };
+  const work = ctx.store.work(job.habitatId);
+  const key = `research:${job.id}`;
+  try {
+    return ctx.store.db.transaction((): JobOutcome => {
+      if (!ctx.heartbeat()) throw new LeaseLost();
+      const stored =
+        ctx.store.artifactByKey(job.habitatId, key) ??
+        ctx.store.insertArtifact(
+          {
+            id: 'research',
+            kind: 'research',
+            title: `Research: ${cp.question}`,
+            payload: {
+              question: cp.question,
+              status,
+              jobId: job.id,
+              summary,
+              findings: answered.map((d) => ({ text: `${d.source} (${d.execution}, ${d.retrievedAt}): ${d.items.map((i) => i.title).join('; ')}`, citations: d.items.map((i) => i.source) })),
+            },
+            provenance: {
+              source: { name: 'Frankenstein research job', upstreamId: job.id },
+              retrievedAt: ctx.now().toISOString(),
+              rights: { status: 'original', credit: 'Side-by-side written by Frankenstein; each finding cites its own source.' },
+              sensitivity: 'personal',
+              dataOrigin: habitat.dataOrigin,
+              execution: 'local',
+              note: RESEARCH_RUN_NOTE,
+            },
+          },
+          { habitatId: job.habitatId, seedKey: key },
+        );
+      const offer = offerOnce(
+        ctx.store,
+        job.habitatId,
+        {
+          intentionId: job.intentionId,
+          jobId: job.id,
+          subject: `research:${job.id}`,
+          changeKey: changeKey('research-done', job.id),
+          question: status === 'done' ? `The research on "${cp.question}" is back: ${answered.map((d) => d.source).join(' and ')} side by side. Want to open it?` : `The research on "${cp.question}" ran out before two sources answered. Shall I try again later?`,
+          reason: `You asked me to look into "${cp.question}". It ran as its own background job in this app, with ${cp.done.length} of ${cp.budget.maxCalls} calls and no model.`,
+          evidenceRefs: [stored.artifact.id],
+        },
+        { at: ctx.now() },
+      );
+      const outcome = status === 'done'
+        ? ({ status: 'succeeded', result: { artifactId: stored.artifact.id, invitationId: offer.invitation?.id ?? null } } as const)
+        : ({ status: 'failed', error: `fewer than two sources answered (artifact ${stored.artifact.id})` } as const);
+      if (!work.finish(job.id, ctx.lease, outcome)) throw new LeaseLost();
+      return { status: 'finished', as: outcome.status };
+    })();
+  } catch (err) {
+    if (err instanceof LeaseLost) return { status: 'abandoned' };
+    throw err;
+  }
 }
 
 /** A plain comparison, no model: what each source returned and which title words they share. */

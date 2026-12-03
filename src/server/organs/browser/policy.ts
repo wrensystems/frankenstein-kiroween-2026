@@ -11,8 +11,31 @@ import { dirname, join } from 'node:path';
 export function browserAllowlist(env: NodeJS.ProcessEnv = process.env): string[] {
   const port = env.PORT ?? '4317';
   const extra = (env.FRANKENSTEIN_BROWSER_ALLOW ?? '').split(',').map((s) => s.trim()).filter(Boolean);
-  return [`http://127.0.0.1:${port}`, `http://localhost:${port}`, ...extra];
+  // shortcut: literal loopback only. A hostname (even "localhost") is resolved later by Chromium and
+  // could resolve or rebind to another address; there is no OS/network egress boundary yet. Add a
+  // pinned proxy or egress sandbox, with private-address and rebinding tests, before public hosts.
+  return [`http://127.0.0.1:${port}`, ...extra.filter(isLiteralLoopback)];
 }
+
+/** Entries of FRANKENSTEIN_BROWSER_ALLOW that are ignored because they are not literal loopback. */
+export function ignoredAllowEntries(env: NodeJS.ProcessEnv = process.env): string[] {
+  return (env.FRANKENSTEIN_BROWSER_ALLOW ?? '').split(',').map((s) => s.trim()).filter(Boolean).filter((e) => !isLiteralLoopback(e));
+}
+
+/** http(s) URL whose host is a literal 127.0.0.0/8 or [::1] address, never a name. */
+export function isLiteralLoopback(url: string): boolean {
+  let u: URL;
+  try {
+    u = new URL(url);
+  } catch {
+    return false;
+  }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
+  return u.hostname === '[::1]' || /^127(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$/.test(u.hostname);
+}
+
+/** Only these methods are ever sent: a page cannot write through a read organ. */
+export const READ_METHODS = new Set(['GET', 'HEAD']);
 
 /**
  * True when `url` is http(s), carries no credentials, has the same origin as an
@@ -27,6 +50,7 @@ export function allowedUrl(url: string, allow: string[]): boolean {
     return false;
   }
   if ((u.protocol !== 'http:' && u.protocol !== 'https:') || u.username || u.password) return false;
+  if (!isLiteralLoopback(url)) return false;
   return allow.some((entry) => {
     let a: URL;
     try {

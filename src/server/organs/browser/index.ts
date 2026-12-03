@@ -1,7 +1,7 @@
 import { chromium, type Browser } from 'playwright-core';
 import { z } from 'zod';
 import { OrganFailure, type Organ } from '../../../shared/contracts';
-import { allowedUrl, browserAllowlist, headlessShellPath, redirectAllowed } from './policy';
+import { READ_METHODS, allowedUrl, browserAllowlist, headlessShellPath, ignoredAllowEntries, redirectAllowed } from './policy';
 
 /**
  * browser.read: open one allowlisted page and read its title or main text.
@@ -55,7 +55,12 @@ const organ: Organ<Args, Content> = {
   async run(args, ctx) {
     const allow = browserAllowlist();
     if (!allowedUrl(args.url, allow)) {
-      throw new OrganFailure({ state: 'permission_missing', message: `${safeOrigin(args.url)} is not on the browser allowlist.`, nextStep: 'Only pages on this server can be opened, unless FRANKENSTEIN_BROWSER_ALLOW names another origin.' });
+      const ignored = ignoredAllowEntries();
+      throw new OrganFailure({
+        state: 'permission_missing',
+        message: `${safeOrigin(args.url)} is not on the browser allowlist.`,
+        nextStep: `Only literal loopback pages (127.0.0.1) can be opened until a network boundary exists.${ignored.length ? ` Ignored allowlist entries: ${ignored.map(safeOrigin).join(', ')}.` : ''}`,
+      });
     }
     const executablePath = headlessShellPath();
     if (!executablePath) throw new OrganFailure({ state: 'unavailable', message: 'No local headless browser is installed.' });
@@ -73,6 +78,11 @@ const organ: Organ<Args, Content> = {
       });
       await context.route('**/*', async (route) => {
         const req = route.request();
+        // A read organ never sends a write: page scripts cannot POST, PUT, PATCH or DELETE through it.
+        if (!READ_METHODS.has(req.method())) {
+          refused.push(`${safeOrigin(req.url())}: ${req.method()} is not a read`);
+          return route.abort('blockedbyclient');
+        }
         if (!allowedUrl(req.url(), allow)) {
           refused.push(`${safeOrigin(req.url())}: outside the allowlist`);
           return route.abort('blockedbyclient');

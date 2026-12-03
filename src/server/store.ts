@@ -216,6 +216,12 @@ export class Store {
     return { artifact: a, habitatId: where.habitatId, turnId: where.turnId ?? null, createdAt: at };
   }
 
+  /** The artifact stored under a stable key (seed_key: fixture seeds, or one result per job). */
+  artifactByKey(habitatId: string, key: string): StoredArtifact | undefined {
+    const r = this.db.prepare(`SELECT id FROM artifacts WHERE habitat_id = ? AND seed_key = ?`).get(habitatId, key) as { id: string } | undefined;
+    return r ? this.getArtifact(habitatId, r.id) : undefined;
+  }
+
   hasSeed(habitatId: string, seedKey: string): boolean {
     return !!this.db.prepare(`SELECT 1 FROM artifacts WHERE habitat_id = ? AND seed_key = ?`).get(habitatId, seedKey);
   }

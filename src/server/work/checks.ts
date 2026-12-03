@@ -20,13 +20,10 @@ export async function intentionCheck(job: JobRecord, ctx: JobContext): Promise<J
   if (Date.parse(intention.expiresAt) <= ctx.now().getTime()) return { status: 'succeeded', result: { skipped: 'intention expired' } };
 
   const memory = ctx.store.memory(job.habitatId);
-  const gone = intention.evidenceRefs.filter((id) => id.startsWith('clm_')).filter((id) => memory.get(id)?.status !== 'active');
-  if (gone.length) {
-    work.setIntentionStatus(intention.id, 'paused');
-    return { status: 'succeeded', result: { paused: `evidence no longer active: ${gone.join(', ')}` } };
-  }
+  const gone = pauseIfEvidenceGone(ctx, intention);
+  if (gone) return { status: 'succeeded', result: { paused: gone } };
 
-  let offer: InvitationInput | undefined;
+  let offer: Offer | undefined;
   let observed: unknown;
   if (intention.watch) {
     const w = await runWatch(job, intention, ctx);
@@ -37,15 +34,29 @@ export async function intentionCheck(job: JobRecord, ctx: JobContext): Promise<J
   } else if (intention.trigger.kind === 'change') {
     const m = returningMotif(memory.list({ status: ['active'], domain: intention.trigger.domain, limit: 200 }), intention);
     observed = m ? { motif: m.term, entries: m.claims.length } : { motif: null };
-    offer = m?.offer;
+    offer = m ? { input: m.offer } : undefined;
   }
   if (!ctx.checkpoint({ checkedAt: ctx.now().toISOString(), observed })) return { status: 'abandoned' };
   if (!offer) return { status: 'succeeded', result: { observed, invitation: null } };
-  const r = offerOnce(ctx.store, job.habitatId, { ...offer, jobId: job.id });
+  const r = offerOnce(ctx.store, job.habitatId, { ...offer.input, jobId: job.id }, { at: ctx.now(), supersedes: offer.supersedes });
   return { status: 'succeeded', result: { observed, invitation: r.invitation?.id ?? null, offered: r.offered, why: r.why } };
 }
 
-type WatchResult = 'aborted' | { refused: string } | { observed: unknown; offer?: InvitationInput };
+/**
+ * The current-evidence rule shared by every job of an intention: if any claim
+ * it rests on is no longer active (withdrawn, superseded, forgotten), the
+ * intention is paused and the job stops. Returns why, or undefined when all hold.
+ */
+export function pauseIfEvidenceGone(ctx: Pick<JobContext, 'store'>, intention: IntentionRecord): string | undefined {
+  const memory = ctx.store.memory(intention.habitatId);
+  const gone = intention.evidenceRefs.filter((id) => id.startsWith('clm_')).filter((id) => memory.get(id)?.status !== 'active');
+  if (!gone.length) return undefined;
+  ctx.store.work(intention.habitatId).setIntentionStatus(intention.id, 'paused');
+  return `evidence no longer active: ${gone.join(', ')}`;
+}
+
+type Offer = { input: InvitationInput; supersedes?: string };
+type WatchResult = 'aborted' | { refused: string } | { observed: unknown; offer?: Offer };
 
 async function runWatch(job: JobRecord, intention: IntentionRecord, ctx: JobContext): Promise<WatchResult> {
   const watch = intention.watch!;
@@ -64,7 +75,7 @@ async function runWatch(job: JobRecord, intention: IntentionRecord, ctx: JobCont
 }
 
 /** How to read a watched capability's result. Routed by capability name only. */
-const READERS: Record<string, (r: OrganResult, i: IntentionRecord, now: Date) => { observed: unknown; offer?: InvitationInput }> = {
+const READERS: Record<string, (r: OrganResult, i: IntentionRecord, now: Date) => { observed: unknown; offer?: Offer }> = {
   'sky.viewing': (r, i, now) => {
     const c = r.content as {
       place: string;
@@ -80,17 +91,20 @@ const READERS: Record<string, (r: OrganResult, i: IntentionRecord, now: Date) =>
     const from = w.start.slice(11, 16);
     const to = w.end.slice(11, 16);
     const moon = w.moonless ? 'with no Moon up' : 'with the Moon up for part of it';
+    // The window's own signature: an identical forecast is the same change; a moved or changed window is new
+    // and replaces that night's earlier invitation.
+    const signature = `${c.date}@${from}-${to}${w.moonless ? ':moonless' : ''}`;
     return {
       observed,
-      offer: {
+      offer: { supersedes: changeKey('clear-window', `${c.date}@`), input: {
         intentionId: i.id,
         subject: `intention:${i.id}`,
-        changeKey: changeKey('clear-window', c.date),
+        changeKey: changeKey('clear-window', signature),
         question: `The sky over ${c.place} looks clear from ${from} to ${to} tonight, ${moon}. Is this the night you wanted to look up?`,
         reason: clip(`You asked: "${i.outcome}". ${r.provenance.source.name} (${c.forecast.status}, retrieved ${c.forecast.retrievedAt ?? 'unknown'}) gives ${w.hours} hours at about ${Math.round(w.meanCloudCoverPct)}% cloud.`),
         evidenceRefs: i.evidenceRefs,
         expiresAt: new Date(w.end).toISOString(),
-      },
+      } },
     };
   },
 };
@@ -100,7 +114,8 @@ const STOP = new Set('about after again also because been before being came come
 
 /** Words of at least four letters that appear in two or more of the person's own entries on different days. */
 export function returningMotif(claims: ClaimRecord[], i: IntentionRecord): { term: string; claims: ClaimRecord[]; offer: InvitationInput } | undefined {
-  const own = claims.filter((c) => c.consentFutureUse && c.observationClass !== 'model_inference' && c.text);
+  // Only what the person reported (directly or by importing their own records) is "your entries".
+  const own = claims.filter((c) => c.consentFutureUse && c.observationClass === 'user_report' && (c.author.kind === 'person' || c.author.kind === 'import') && c.text);
   const day = (c: ClaimRecord) => (c.effective ? ('at' in c.effective ? c.effective.at : c.effective.from) : c.createdAt).slice(0, 10);
   const byTerm = new Map<string, ClaimRecord[]>();
   for (const c of own) {

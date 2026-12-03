@@ -53,6 +53,14 @@ export const TODOIST_OPERATIONS: OperationSpec[] = [
 ];
 
 const FIND_PAGE = 50;
+/**
+ * A reconciled task must have been added between shortly before our dispatch (clock skew) and the
+ * end of the write's own timeout. shortcut: assumes the two clocks agree within a minute; an identical
+ * task made by hand inside that window would still be adopted. Upgrade with an effect marker the
+ * person approves in the payload.
+ */
+const ADDED_SKEW_MS = 60_000;
+const ADDED_LATE_MS = WRITE_MS + 60_000;
 const FIND_MAX_PAGES = 10;
 
 export const CreateArgs = z.object({
@@ -75,7 +83,7 @@ type CreateContent = z.infer<typeof CreateContent>;
 type GetContent = z.infer<typeof GetContent>;
 type TaskView = z.infer<typeof TaskView>;
 
-const UpTask = z.looseObject({ id: z.string(), content: z.string(), description: z.string().default(''), projectId: z.string(), checked: z.boolean().default(false) });
+const UpTask = z.looseObject({ id: z.string(), content: z.string(), description: z.string().default(''), projectId: z.string(), checked: z.boolean().default(false), addedAt: z.string().optional() });
 const UpAdd = z.looseObject({
   tasks: z.array(UpTask),
   failures: z.array(z.looseObject({ item: z.string(), error: z.string(), code: z.string().optional(), retryAfterSeconds: z.number().optional() })).default([]),
@@ -255,11 +263,21 @@ export class TodoistAdapter {
       cursor = up.data.nextCursor;
       if (page === FIND_MAX_PAGES - 1) return { status: 'still_unknown', detail: { read: 'find-tasks', reason: `more than ${FIND_MAX_PAGES * FIND_PAGE} active tasks in the project` } };
     }
-    const detail = { read: 'find-tasks', projectId: project, activeTasksRead: seen, matches: matches.length, readAt: readAt() };
-    if (matches.length === 1 && !matches[0]!.checked) {
-      return { status: 'confirmed', remoteId: matches[0]!.id, remoteUrl: this.env.mode === 'http' ? `https://app.todoist.com/app/task/${matches[0]!.id}` : undefined, detail: { ...detail, compared: ['payloadFingerprint', 'projectId', 'checked'] } };
+    // Same text is not proof it is THIS create: a task written earlier by hand looks identical. Only a task
+    // that Todoist says it added inside this attempt's dispatch window counts. Without a dispatch time or an
+    // addedAt, nothing is adopted.
+    const sent = effect.dispatchedAt ? Date.parse(effect.dispatchedAt) : NaN;
+    const inWindow = matches.filter((t) => {
+      const added = t.addedAt ? Date.parse(t.addedAt) : NaN;
+      return Number.isFinite(sent) && Number.isFinite(added) && added >= sent - ADDED_SKEW_MS && added <= sent + ADDED_LATE_MS;
+    });
+    const detail = { read: 'find-tasks', projectId: project, activeTasksRead: seen, matches: matches.length, inDispatchWindow: inWindow.length, readAt: readAt() };
+    if (inWindow.length === 1 && !inWindow[0]!.checked) {
+      const t = inWindow[0]!;
+      return { status: 'confirmed', remoteId: t.id, remoteUrl: this.env.mode === 'http' ? `https://app.todoist.com/app/task/${t.id}` : undefined, detail: { ...detail, compared: ['payloadFingerprint', 'projectId', 'checked', 'addedAt within dispatch window'] } };
     }
-    return { status: 'needs_review', detail: { ...detail, reason: matches.length ? 'several identical tasks' : 'no active matching task; a completed one would not be listed' } };
+    const reason = inWindow.length > 1 ? 'several identical tasks were added in the dispatch window' : matches.length ? 'only identical tasks added outside this attempt\'s dispatch window' : 'no active matching task; a completed one would not be listed';
+    return { status: 'needs_review', detail: { ...detail, reason } };
   }
 
   /** Read one task by ID, only inside the dedicated project. */

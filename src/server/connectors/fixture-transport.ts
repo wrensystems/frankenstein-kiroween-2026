@@ -56,7 +56,7 @@ export interface FixtureScript {
 }
 
 export interface FixtureRemote {
-  tasks: Map<string, { content: string; description: string; projectId: string }>;
+  tasks: Map<string, { content: string; description: string; projectId: string; addedAt?: string }>;
 }
 
 const DEFAULT_TOOLS_LIST: Record<FixtureService, string> = {
@@ -287,7 +287,7 @@ export class FixtureTransport implements Transport {
     }
     const sc = this.sc(f);
     const id = `FIXTUREtask${String(this.tasks.size + 1).padStart(5, '0')}`;
-    const task = { content: String(asked.content), description: String(asked.description ?? ''), projectId: String(asked.projectId) };
+    const task = { content: String(asked.content), description: String(asked.description ?? ''), projectId: String(asked.projectId), addedAt: this.now().toISOString() };
     this.tasks.set(id, task);
     Object.assign(sc.tasks[0], { id, ...task });
     return this.result(this.body(f), sc);

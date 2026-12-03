@@ -23,7 +23,9 @@ export type JobOutcome =
   | { status: 'failed'; error: string }
   | { status: 'released'; runAfter: string; error?: string }
   /** The service stopped or the lease was lost: leave the job for the next lease. */
-  | { status: 'abandoned' };
+  | { status: 'abandoned' }
+  /** The handler already finished the job under its lease, in the same transaction as its result. */
+  | { status: 'finished'; as: 'succeeded' | 'failed' };
 
 export type JobHandler = (job: JobRecord, ctx: JobContext) => Promise<JobOutcome>;
 

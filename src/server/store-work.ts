@@ -51,6 +51,8 @@ export interface WorkStore {
   /** Latest invitation on a subject (to keep a dismissed subject quiet). */
   lastInvitationFor(subject: string): InvitationRecord | undefined;
   setInvitationStatus(id: string, status: InvitationStatus, snoozedUntil?: string): InvitationRecord;
+  /** End an invitation's moment (e.g. a newer forecast replaced its window). */
+  expireInvitation(id: string, at: string): void;
 
   getQuietHours(): QuietHours | undefined;
   setQuietHours(q: QuietHours | null): void;
@@ -227,6 +229,10 @@ export function workStore(db: Db, habitatId: string, iso: () => string): WorkSto
         .run(status, status === 'snoozed' ? snoozedUntil : null, at, status, at, habitatId, id).changes;
       if (changed !== 1) throw new Error(`No invitation ${id} in this habitat`);
       return getInvitation(id)!;
+    },
+
+    expireInvitation(id, at) {
+      db.prepare(`UPDATE invitations SET expires_at = ?, updated_at = ? WHERE habitat_id = ? AND id = ?`).run(at, iso(), habitatId, id);
     },
 
     getQuietHours() {

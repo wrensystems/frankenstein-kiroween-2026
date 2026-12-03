@@ -18,7 +18,7 @@ const RETRY_MS = 60_000;
 export interface TickReport {
   expired: number;
   enqueued: number;
-  ran: { jobId: string; kind: string; outcome: JobOutcome['status'] }[];
+  ran: { jobId: string; kind: string; outcome: Exclude<JobOutcome['status'], 'finished'> }[];
 }
 
 /**
@@ -84,7 +84,7 @@ export class WorkService implements HostService {
     for (const job of store.leaseJobs(this.owner, { leaseMs, limit: 5, kinds: Object.keys(HANDLERS) })) {
       if (this.abort.signal.aborted) break;
       const outcome = await this.runJob(job, host, leaseMs);
-      report.ran.push({ jobId: job.id, kind: job.kind, outcome: outcome.status });
+      report.ran.push({ jobId: job.id, kind: job.kind, outcome: outcome.status === 'finished' ? outcome.as : outcome.status });
     }
     return report;
   }
@@ -110,6 +110,10 @@ export class WorkService implements HostService {
       outcome = { status: 'released', runAfter: new Date(host.now().getTime() + RETRY_MS).toISOString(), error: (err as Error).message };
     }
     // After a stop, nothing more is written: the lease expires and the next incarnation resumes.
+    if (outcome.status === 'finished') {
+      host.log.info({ jobId: job.id, kind: job.kind, outcome: outcome.as }, 'work job');
+      return outcome;
+    }
     if (signal.aborted || outcome.status === 'abandoned') return { status: 'abandoned' };
     if (outcome.status === 'released') work.release(job.id, lease, outcome.runAfter, outcome.error);
     else work.finish(job.id, lease, outcome);

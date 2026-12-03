@@ -112,7 +112,7 @@ describe('standing intention: clear viewing window from sky.viewing', () => {
     const first = await svc.tick();
     expect(first).toMatchObject({ enqueued: 1, ran: [{ kind: 'intention.check', outcome: 'succeeded' }] });
     const [inv] = store.work(H).listInvitations();
-    expect(inv).toMatchObject({ intentionId: i.id, subject: `intention:${i.id}`, changeKey: 'clear-window|2026-12-04', expiresAt: '2026-12-05T13:00:00.000Z' });
+    expect(inv).toMatchObject({ intentionId: i.id, subject: `intention:${i.id}`, changeKey: 'clear-window|2026-12-04@00:00-06:00', expiresAt: '2026-12-05T13:00:00.000Z' });
     expect(inv!.question).toMatch(/Phoenix looks clear from 00:00 to 06:00 tonight/);
     expect(inv!.reason).toMatch(/You asked: "Tell me when the sky over Phoenix.*Open-Meteo.*\(live, retrieved/);
 
@@ -129,7 +129,7 @@ describe('standing intention: clear viewing window from sky.viewing', () => {
     const after = await svc2.tick();
     expect(after.enqueued).toBe(1);
     const due = store.work(H).dueInvitations(clock.now.toISOString());
-    expect(due.map((v) => v.changeKey)).toEqual(['clear-window|2026-12-05']);
+    expect(due.map((v) => v.changeKey)).toEqual(['clear-window|2026-12-05@19:00-07:00']);
     await svc2.stop();
   });
 
@@ -150,7 +150,7 @@ describe('standing intention: clear viewing window from sky.viewing', () => {
     clock.now = new Date('2026-12-05T16:00:00.000Z');
     store.work(H).setNextCheck(i.id, clock.now.toISOString());
     await svc.tick();
-    const fresh = store.work(H).listInvitations().find((v) => v.changeKey === 'clear-window|2026-12-05')!;
+    const fresh = store.work(H).listInvitations().find((v) => v.changeKey === 'clear-window|2026-12-05@19:00-07:00')!;
     expect(fresh).toBeDefined();
     expect(r.ran).toHaveLength(1);
 
@@ -250,7 +250,7 @@ describe('research delegation: a resumable child job with its own budget', () =>
       expect((await ticking).ran[0]!.outcome).toBe('abandoned');
       one.store.close();
 
-      // Restart: a new process, a new store connection, a fresh service; no provider conversation exists.
+      // Restart stand-in: a second store connection and a fresh service incarnation in this test process (not a child process); no provider conversation exists.
       open();
       clock.now = new Date(clock.now.getTime() + 61_000); // the dead lease expires
       const two = setup(file, clock, w.fetch);
@@ -270,7 +270,7 @@ describe('research delegation: a resumable child job with its own budget', () =>
       expect(p.status).toBe('done');
       expect(p.findings).toHaveLength(2);
       expect(p.findings.every((f) => f.citations.length > 0)).toBe(true);
-      expect(artifact.artifact.provenance.note).toMatch(/separate background job in the same server process \(not a different runtime or model\)/);
+      expect(artifact.artifact.provenance.note).toMatch(/background work lane, as its own job through the same executor, with no separate model or runtime/);
 
       const [inv] = two.store.work(H).listInvitations();
       expect(inv).toMatchObject({ subject: `research:${job.id}`, evidenceRefs: [artifact.artifact.id] });
@@ -359,11 +359,25 @@ describe('Todoist reconcile: crash after dispatch, restart, exactly one remote c
     expect(ledger.list()[0]).toMatchObject({ status: 'needs_review', detail: { reconciled: { matches: 0 } } });
 
     const two = fresh(':memory:');
-    for (const id of ['FIXTUREtask00007', 'FIXTUREtask00008']) remote.tasks.set(id, { ...args, projectId: 'FIXTUREproj00001' });
+    for (const id of ['FIXTUREtask00007', 'FIXTUREtask00008']) remote.tasks.set(id, { ...args, projectId: 'FIXTUREproj00001', addedAt: NOW.toISOString() });
     two.effects(H).claim({ effectKey: 'task.create:turn_1:ddddeeeeffff', capability: 'task.create', destination: 'todoist:project/FIXTUREproj00001', payloadFingerprint: fp });
+    two.effects(H).update('task.create:turn_1:ddddeeeeffff', { status: 'dispatched' });
     two.effects(H).update('task.create:turn_1:ddddeeeeffff', { status: 'unknown' });
     expect(await reconcileUnknownEffects({ store: two, registry, now: () => NOW })).toMatchObject({ needsReview: 1 });
-    expect(two.effects(H).list()[0]).toMatchObject({ detail: { reconciled: { matches: 2, reason: 'several identical tasks' } } });
+    expect(two.effects(H).list()[0]).toMatchObject({ detail: { reconciled: { matches: 2, inDispatchWindow: 2, reason: 'several identical tasks were added in the dispatch window' } } });
+  });
+
+  it('never adopts an identical task that existed before the attempt (the create may not have happened)', async () => {
+    const remote: FixtureRemote = { tasks: new Map([['FIXTUREtask00009', { ...args, projectId: 'FIXTUREproj00001', addedAt: '2026-12-02T09:00:00.000Z' }]]) };
+    await configureConnectors({ mode: 'fixture', now: () => NOW, scripts: { todoist: { remote } } });
+    const store = fresh(':memory:');
+    const fp = payloadFingerprint('task.create', 'todoist:project/FIXTUREproj00001', args);
+    const ledger = store.effects(H);
+    ledger.claim({ effectKey: 'task.create:turn_1:111122223333', capability: 'task.create', destination: 'todoist:project/FIXTUREproj00001', payloadFingerprint: fp });
+    ledger.update('task.create:turn_1:111122223333', { status: 'dispatched' });
+    store.markInterruptedDispatches();
+    expect(await reconcileUnknownEffects({ store, registry, now: () => NOW })).toMatchObject({ confirmed: 0, needsReview: 1 });
+    expect(ledger.list()[0]).toMatchObject({ status: 'needs_review', remoteId: null, detail: { reconciled: { matches: 1, inDispatchWindow: 0 } } });
   });
 });
 

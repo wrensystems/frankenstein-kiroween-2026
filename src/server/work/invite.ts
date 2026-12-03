@@ -5,23 +5,35 @@ import { inQuietHours } from './time';
 /**
  * A changeKey is `<condition>|<detail>`: the condition is what the person
  * agreed to hear about (e.g. "clear-window", "motif:heron"), the detail is the
- * material change (a date, the newest entry).
+ * material change (a date and window, the newest entry).
  */
 export const changeKey = (condition: string, detail: string) => `${condition}|${detail}`;
 export const conditionOf = (key: string) => key.split('|')[0]!;
 
 /**
- * Offer an invitation once per material change. A dismissed condition on the
- * same subject stays quiet until the person reopens it; a different condition
- * (another motif) may still be offered.
+ * Offer an invitation once per material change.
+ * - A dismissed condition on the same subject stays quiet until the person reopens it.
+ * - An active snooze on the same subject and condition carries over to the new change.
+ * - `supersedes`: earlier open invitations of this subject whose changeKey starts with it
+ *   (e.g. the same night's older window) end now, so only the newest is shown.
  */
-export function offerOnce(store: Store, habitatId: string, input: InvitationInput): { offered: boolean; invitation?: InvitationRecord; why: string } {
+export function offerOnce(store: Store, habitatId: string, input: InvitationInput, opts: { at: Date; supersedes?: string }): { offered: boolean; invitation?: InvitationRecord; why: string } {
   const work = store.work(habitatId);
   const condition = conditionOf(input.changeKey);
-  const dismissed = work.listInvitations(['dismissed']).find((v) => v.subject === input.subject && conditionOf(v.changeKey) === condition);
+  const same = (v: InvitationRecord) => v.subject === input.subject && conditionOf(v.changeKey) === condition;
+  const dismissed = work.listInvitations(['dismissed']).find(same);
   if (dismissed) return { offered: false, why: `the person dismissed "${condition}" on ${dismissed.updatedAt}; it stays quiet until reopened` };
   const { created, invitation } = work.offerInvitation(input);
-  return created ? { offered: true, invitation, why: 'new material change' } : { offered: false, invitation, why: 'already offered for this change' };
+  if (!created) return { offered: false, invitation, why: 'already offered for this change' };
+  const at = opts.at.toISOString();
+  if (opts.supersedes) {
+    for (const v of work.listInvitations(['pending', 'shown', 'snoozed'])) {
+      if (v.id !== invitation.id && v.subject === input.subject && v.changeKey.startsWith(opts.supersedes)) work.expireInvitation(v.id, at);
+    }
+  }
+  const snooze = work.listInvitations(['snoozed']).find((v) => v.id !== invitation.id && same(v) && v.snoozedUntil && v.snoozedUntil > at);
+  if (snooze) return { offered: true, invitation: work.setInvitationStatus(invitation.id, 'snoozed', snooze.snoozedUntil!), why: `new material change, snoozed until ${snooze.snoozedUntil} like the earlier one` };
+  return { offered: true, invitation, why: 'new material change' };
 }
 
 /**
