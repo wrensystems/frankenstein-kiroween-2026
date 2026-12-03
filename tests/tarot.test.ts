@@ -64,7 +64,7 @@ describe('tarot.draw', () => {
     expect((r.content as any).symbolic).toBe(true);
     expect(r.provenance).toMatchObject({ execution: 'local', dataOrigin: 'fictional', rights: { status: 'original' } });
     expect(r.provenance.note).toMatch(/predicts nothing/);
-    expect(r.artifacts[0]!.kind).toBe('text');
+    expect(r.artifacts[0]!.kind).toBe('tarot');
     const bad = await run({ drawId: 'tarot-v2-abc' });
     expect(bad.ok).toBe(false);
     if (!bad.ok) expect(bad.failure.state).toBe('invalid_arguments');

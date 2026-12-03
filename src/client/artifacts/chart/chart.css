@@ -1,0 +1,159 @@
+/* A data chart drawn on paper. Ink lines, copper accents, thread as the only ornament. */
+
+.chart-sheet {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr); /* a wide table must scroll inside its box, never stretch the sheet */
+  gap: var(--space-3);
+  max-width: var(--encounter-width);
+  min-width: 0;
+  padding: var(--space-5);
+  background: var(--bg-raised);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow-card);
+  animation: plate-arrive var(--dur-base) var(--ease-settle) both;
+}
+.chart-sheet__title {
+  font-size: var(--text-lg);
+}
+.chart-sheet__summary {
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
+.chart-sheet__figure {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+}
+.chart-sheet__axes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-4);
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+}
+
+.chart {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-width: 30rem;
+  overflow: visible;
+  font-family: var(--font-body);
+}
+.chart__frame {
+  fill: var(--bg-sunken);
+  stroke: var(--line-strong);
+  stroke-width: 1;
+}
+.chart__grid {
+  stroke: var(--line);
+  stroke-width: 1;
+  stroke-dasharray: 3 4;
+}
+.chart__grid--x {
+  stroke: var(--stitch);
+  opacity: 0.55;
+}
+.chart__tick {
+  font-size: 12px;
+  fill: var(--text-muted);
+}
+.chart__label {
+  font-size: 12px;
+  font-weight: 700;
+  paint-order: stroke;
+  stroke: var(--bg-sunken);
+  stroke-width: 3px;
+  stroke-linejoin: round;
+}
+.chart__series {
+  fill: currentColor;
+  stroke: none;
+}
+.chart__line {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linejoin: round;
+}
+.chart__line[data-dash='1'] {
+  stroke-dasharray: 7 4;
+}
+.chart__line[data-dash='2'] {
+  stroke-dasharray: 2 4;
+}
+.chart__stroke-mark {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.2;
+}
+
+/* Six tones, each also told apart by marker shape and dash. */
+[data-tone='0'] { color: var(--accent-text); fill: var(--accent-text); }
+[data-tone='1'] { color: var(--status-done); fill: var(--status-done); }
+[data-tone='2'] { color: var(--text); fill: var(--text); }
+[data-tone='3'] { color: var(--status-failed); fill: var(--status-failed); }
+[data-tone='4'] { color: var(--text-muted); fill: var(--text-muted); }
+[data-tone='5'] { color: var(--accent-hover); fill: var(--accent-hover); }
+
+.chart-sheet__legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--text-sm);
+}
+.chart-sheet__legend li {
+  color: var(--text);
+}
+.chart-sheet__swatch {
+  display: inline-block;
+  min-width: 1.2em;
+}
+
+.chart-sheet__details summary {
+  display: flex;
+  align-items: center;
+  min-height: var(--target-min);
+  cursor: pointer;
+  color: var(--accent-text);
+}
+.chart-sheet__table {
+  max-width: 100%;
+  overflow-x: auto;
+  font-size: var(--text-sm);
+}
+.chart-sheet__table table {
+  border-collapse: collapse;
+  width: 100%;
+}
+.chart-sheet__table th,
+.chart-sheet__table td {
+  padding: var(--space-1) var(--space-3);
+  text-align: left;
+  border-bottom: 1px solid var(--line);
+  white-space: nowrap;
+}
+.chart-sheet__table thead th {
+  font-weight: var(--weight-strong);
+  color: var(--text-muted);
+}
+
+@media (max-width: 30rem) {
+  .chart-sheet {
+    padding: var(--space-4);
+  }
+}
+
+@media (forced-colors: active) {
+  .chart__frame,
+  .chart__grid { stroke: CanvasText; }
+  .chart__series,
+  .chart__label,
+  .chart__line { forced-color-adjust: none; fill: CanvasText; stroke: CanvasText; }
+  .chart__line { fill: none; }
+  .chart__label { stroke: none; }
+}

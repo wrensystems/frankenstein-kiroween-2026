@@ -29,6 +29,7 @@ const PlacementShape = z.object({
   status: z.enum(['exact', 'sign_only', 'cusp_day']),
   sign: z.string().nullable(),
   longitudeDeg: z.number().nullable(),
+  latitudeDeg: z.number().nullable(),
   degreeInSign: z.number().nullable(),
   note: z.string().optional(),
 });
@@ -88,7 +89,7 @@ const astrology: Organ<z.infer<typeof Args>, z.infer<typeof Content>> = {
   requiredGrants: [],
   dataClasses: [],
   timeoutMs: 5000,
-  artifactKinds: ['text'],
+  artifactKinds: ['chart', 'text'],
   connection: () => ({ state: 'ready' }),
 
   async run(args, ctx) {
@@ -133,6 +134,24 @@ const astrology: Organ<z.infer<typeof Args>, z.infer<typeof Content>> = {
       payload: { format: 'markdown', body },
       provenance,
     };
+    // The chart plots longitude against latitude on the ecliptic, so only placements with a known time can be drawn.
+    // With an unknown birth time there is nothing exact to plot and only the text artifact is returned.
+    const transitSeries = transit ? chartSeries(transit, (n) => `${n} (transit)`) : [];
+    const series = [...chartSeries(natal, (n) => (transitSeries.length ? `${n} (birth)` : n)), ...transitSeries];
+    const chart: Artifact | undefined = series.length
+      ? {
+          id: 'astrology-chart',
+          kind: 'chart',
+          title: `Zodiac positions, ${args.date}${args.time ? ` ${args.time}` : ''}${transit ? ` and ${args.transitDate}` : ''} (symbolic)`,
+          payload: {
+            xAxis: { label: 'Ecliptic longitude: Aries starts at 0, a new sign every 30', unit: '°' },
+            yAxis: { label: 'Ecliptic latitude: above (+) or below (\u2212) the Sun\u2019s path', unit: '°' },
+            series,
+            summary,
+          },
+          provenance,
+        }
+      : undefined;
     const shape = (date: string, m: Moment) => ({ date, at: m.at, timeKnown: m.timeKnown, ...(m.note ? { note: m.note } : {}), placements: m.placements, omitted: m.omitted });
     return {
       content: {
@@ -146,10 +165,17 @@ const astrology: Organ<z.infer<typeof Args>, z.infer<typeof Content>> = {
         invitation,
         summary,
       },
-      artifacts: [artifact],
+      artifacts: chart ? [chart, artifact] : [artifact],
       provenance,
     };
   },
 };
+
+/** One single-point series per body that has an exact position. */
+function chartSeries(m: Moment, name: (body: string) => string) {
+  return m.placements
+    .filter((p) => p.longitudeDeg !== null && p.latitudeDeg !== null)
+    .map((p) => ({ name: name(p.body), points: [{ x: p.longitudeDeg!, y: p.latitudeDeg }] }));
+}
 
 export default astrology;

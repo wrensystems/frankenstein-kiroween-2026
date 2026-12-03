@@ -50,6 +50,9 @@ const Content = z.object({
 const METHOD =
   'The draw ID is 16 random bytes from the operating system. It seeds a Fisher-Yates shuffle of all 78 cards (SHA-256 stream, no modulo bias). The same draw ID gives the same cards.';
 
+const DECK_NAME = 'Frankenstein tarot';
+const TRADITION = 'Tarot, a symbolic tradition for reflection. Not scientific evidence, and it predicts nothing.';
+
 const tarot: Organ<z.infer<typeof Args>, z.infer<typeof Content>> = {
   name: 'tarot.draw',
   title: 'Tarot draw',
@@ -62,7 +65,7 @@ const tarot: Organ<z.infer<typeof Args>, z.infer<typeof Content>> = {
   requiredGrants: [],
   dataClasses: [],
   timeoutMs: 2000,
-  artifactKinds: ['text'],
+  artifactKinds: ['tarot'],
   connection: () => ({ state: 'ready' }),
 
   async run(args, ctx) {
@@ -98,16 +101,6 @@ const tarot: Organ<z.infer<typeof Args>, z.infer<typeof Content>> = {
       .filter(Boolean)
       .join(' ');
 
-    const body = [
-      `_${SYMBOLIC_LABEL}_`,
-      args.question ? `**Your question:** ${args.question}` : '',
-      cards.map((c) => `**${c.position}: ${c.name}**\n${c.prompt}`).join('\n\n'),
-      invitation,
-      `Draw ID \`${drawId}\`. Deck: ${DECK_ID}, version ${DECK_VERSION}, ${DECK.length} cards, original prompts. ${METHOD}`,
-    ]
-      .filter(Boolean)
-      .join('\n\n');
-
     const provenance = symbolicProvenance(ctx, {
       source: { name: `Frankenstein tarot deck, version ${DECK_VERSION}`, upstreamId: drawId },
       asOf: ctx.now().toISOString(),
@@ -118,9 +111,23 @@ const tarot: Organ<z.infer<typeof Args>, z.infer<typeof Content>> = {
 
     const artifact: Artifact = {
       id: drawId,
-      kind: 'text',
+      kind: 'tarot',
       title: `Tarot, ${args.spread === 'one' ? 'one card' : 'three cards'}: ${cards.map((c) => c.name).join(', ')} (symbolic)`,
-      payload: { format: 'markdown', body },
+      payload: {
+        deck: { name: DECK_NAME, version: String(DECK_VERSION) },
+        drawId,
+        spread: args.spread === 'one' ? 'One card' : 'Three cards',
+        tradition: TRADITION,
+        cards: cards.map((c) => ({
+          position: c.position,
+          card: c.name,
+          arcana: c.arcana,
+          ...(c.suit ? { suit: c.suit[0]!.toUpperCase() + c.suit.slice(1) } : {}),
+          reversed: false, // shortcut: no reversals are drawn, add them with a new deck version
+          prompt: c.prompt,
+        })),
+        drawnAt: provenance.retrievedAt,
+      },
       provenance,
     };
     return {

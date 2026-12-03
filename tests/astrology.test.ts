@@ -99,8 +99,26 @@ describe('astrology.signs', () => {
     expect(c.transit.timeKnown).toBe(false);
     expect(r.provenance).toMatchObject({ execution: 'local', dataOrigin: 'fictional' });
     expect(r.provenance.note).toMatch(/not scientific evidence/);
-    expect(r.artifacts[0]!.kind).toBe('text');
+    expect(r.artifacts.map((a) => a.kind)).toEqual(['chart', 'text']);
     expect(byBody(c.natal.placements, 'Sun').sign).toBe('Taurus');
+  });
+
+  it('returns a chart of exact positions, and only the text when the birth time is unknown', async () => {
+    const r = await call({ place: greenwich, zone: 'UTC', date: '2026-12-03', time: '12:00', transitDate: '2026-12-21', transitTime: '12:00' });
+    const chart = r.artifacts[0] as any;
+    expect(chart.kind).toBe('chart');
+    expect(chart.payload.xAxis.unit).toBe('°');
+    const names = chart.payload.series.map((s: any) => s.name);
+    expect(names).toContain('Sun (birth)');
+    expect(names).toContain('Sun (transit)');
+    const natal = (r.content as any).natal.placements;
+    const sun = chart.payload.series.find((s: any) => s.name === 'Sun (birth)').points[0];
+    expect(sun).toEqual({ x: byBody(natal, 'Sun').longitudeDeg, y: byBody(natal, 'Sun').latitudeDeg });
+    expect(sun.y).toBeCloseTo(0, 1); // the Sun stays on the ecliptic
+    expect(chart.payload.summary).toMatch(/not scientific evidence/);
+
+    const unknown = await call({ place: greenwich, zone: 'UTC', date: '2026-12-03' });
+    expect(unknown.artifacts.map((a) => a.kind)).toEqual(['text']);
   });
 
   it('names the repeated local hour when clocks go back', async () => {
@@ -108,7 +126,7 @@ describe('astrology.signs', () => {
     const c = r.content as any;
     expect(c.natal.note).toMatch(/01:30 happens twice on 2024-10-27/);
     expect(c.summary).toContain(c.natal.note);
-    expect((r.artifacts[0] as any).payload.body).toContain(c.natal.note);
+    expect((r.artifacts[1] as any).payload.body).toContain(c.natal.note);
     expect(((await call({ place: greenwich, zone: 'Europe/London', date: '2024-10-27', time: '03:30' })).content as any).natal.note).toBeUndefined();
   });
 
