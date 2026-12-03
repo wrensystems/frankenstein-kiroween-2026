@@ -1,5 +1,6 @@
 import { z } from 'zod';
-import { EffectStatus, OrganFailure, type Artifact, type Connection, type Failure, type OrganContext, type OrganResult } from '../../shared/contracts';
+import { EffectStatus, OrganFailure, type Artifact, type Connection, type EffectRecord, type Failure, type OrganContext, type OrganResult, type ReconcileVerdict } from '../../shared/contracts';
+import { payloadFingerprint } from '../fingerprint';
 import { EffectHandle, blockedMessage, runEffect } from './effects';
 import { readFailure, writeFailure, type WriteFailure } from './errors';
 import { McpConnector, type CallResult, type OperationSpec } from './mcp';
@@ -42,7 +43,17 @@ export const TODOIST_OPERATIONS: OperationSpec[] = [
     missingNextStep: 'Reconnect Todoist with access to read tasks.',
     expected: { type: 'object', always: ['type', 'id'], properties: { type: { type: 'string', enum: ['task'] }, id: { type: 'string' } } },
   },
+  {
+    // Not an organ: the independent scoped read that reconciles an ambiguous task.create.
+    capability: 'task.find',
+    tool: 'find-tasks',
+    missingNextStep: 'Reconnect Todoist with access to read tasks; until then an unknown task create waits for you to check the project.',
+    expected: { type: 'object', always: ['projectId'], properties: { projectId: { type: 'string' }, limit: { type: 'integer' }, cursor: { type: 'string' } } },
+  },
 ];
+
+const FIND_PAGE = 50;
+const FIND_MAX_PAGES = 10;
 
 export const CreateArgs = z.object({
   content: z.string().trim().min(1).max(500),
@@ -71,6 +82,7 @@ const UpAdd = z.looseObject({
   successCount: z.number().int(),
 });
 const UpFetch = z.looseObject({ type: z.string(), id: z.string(), object: UpTask });
+const UpFind = z.looseObject({ tasks: z.array(UpTask), nextCursor: z.string().optional(), hasMore: z.boolean().default(false) });
 
 /** The literal sentence add-tasks uses when Todoist did not say whether a task was created. */
 const UNREPORTED = /did not report whether this task was created/i;
@@ -188,6 +200,66 @@ export class TodoistAdapter {
   /** A failure whose meaning is known, so it is safe to say nothing was created. */
   private knownFailure(f: { error: string; code?: string; retryAfterSeconds?: number }): boolean {
     return f.retryAfterSeconds !== undefined || f.code === 'PROJECT_NOT_FOUND' || /not found|do not have access/i.test(f.error);
+  }
+
+  /**
+   * Reconcile one `unknown` task.create with an independent scoped read; never a write.
+   * The ledger keeps no task text, only the approved payload fingerprint, so each
+   * active task in the dedicated project is fingerprinted the way the executor
+   * fingerprinted the approval and compared. Exactly one match whose fields hold
+   * (dedicated project, still open) is adopted. Several matches, or a known
+   * remote ID that no longer reads back, need a person. No match is not proof of
+   * absence, because find-tasks lists only active tasks and the person may have
+   * completed it already, so that also needs a person.
+   */
+  async reconcile(effect: EffectRecord, ctx: OrganContext): Promise<ReconcileVerdict> {
+    const project = this.projectId();
+    const readAt = () => ctx.now().toISOString();
+    if (!project || effect.destination !== taskTarget(project)) {
+      return { status: 'needs_review', detail: { reason: 'the dedicated project changed since this task was approved', readAt: readAt() } };
+    }
+    const fingerprints = (t: { content: string; description: string }) => {
+      const variants = [{ content: t.content }, { content: t.content, description: t.description }];
+      if (t.description) variants.shift();
+      return variants.map((args) => payloadFingerprint('task.create', effect.destination, args));
+    };
+    if (effect.remoteId) {
+      const back = await this.readBack(effect.remoteId, ctx);
+      if (back.kind === 'failed') return { status: 'still_unknown', detail: { read: 'fetch-object', reason: back.reason.slice(0, 200) } };
+      if (back.kind === 'not_found') return { status: 'needs_review', detail: { read: 'fetch-object', remoteId: effect.remoteId, found: false, readAt: readAt() } };
+      const same = fingerprints(back.task).includes(effect.payloadFingerprint) && !back.task.checked;
+      return same
+        ? { status: 'confirmed', remoteId: back.task.id, detail: { read: 'fetch-object', compared: ['payloadFingerprint', 'projectId', 'checked'], readAt: readAt() } }
+        : { status: 'needs_review', detail: { read: 'fetch-object', remoteId: back.task.id, matched: false, readAt: readAt() } };
+    }
+    try {
+      await this.connector.require('task.find', ctx.signal);
+    } catch {
+      return { status: 'still_unknown', detail: { read: 'find-tasks', reason: 'find-tasks is not available' } };
+    }
+    const matches: z.infer<typeof UpTask>[] = [];
+    let cursor: string | undefined;
+    let seen = 0;
+    for (let page = 0; page < FIND_MAX_PAGES; page++) {
+      let res: CallResult;
+      try {
+        res = await this.connector.call('task.find', { projectId: project, limit: FIND_PAGE, ...(cursor ? { cursor } : {}) }, { signal: ctx.signal, timeoutMs: READ_MS });
+      } catch (err) {
+        return { status: 'still_unknown', detail: { read: 'find-tasks', reason: (err as Error).message.slice(0, 200) } };
+      }
+      const up = UpFind.safeParse(res.structured);
+      if (res.isError || !up.success) return { status: 'still_unknown', detail: { read: 'find-tasks', reason: res.text?.slice(0, 200) || 'unrecognised answer' } };
+      seen += up.data.tasks.length;
+      for (const t of up.data.tasks) if (t.projectId === project && fingerprints(t).includes(effect.payloadFingerprint)) matches.push(t);
+      if (!up.data.hasMore || !up.data.nextCursor) break;
+      cursor = up.data.nextCursor;
+      if (page === FIND_MAX_PAGES - 1) return { status: 'still_unknown', detail: { read: 'find-tasks', reason: `more than ${FIND_MAX_PAGES * FIND_PAGE} active tasks in the project` } };
+    }
+    const detail = { read: 'find-tasks', projectId: project, activeTasksRead: seen, matches: matches.length, readAt: readAt() };
+    if (matches.length === 1 && !matches[0]!.checked) {
+      return { status: 'confirmed', remoteId: matches[0]!.id, remoteUrl: this.env.mode === 'http' ? `https://app.todoist.com/app/task/${matches[0]!.id}` : undefined, detail: { ...detail, compared: ['payloadFingerprint', 'projectId', 'checked'] } };
+    }
+    return { status: 'needs_review', detail: { ...detail, reason: matches.length ? 'several identical tasks' : 'no active matching task; a completed one would not be listed' } };
   }
 
   /** Read one task by ID, only inside the dedicated project. */

@@ -13,6 +13,11 @@
 ## After the gate (each lane branches from the A1 merge)
 - [ ] 2.1 A2 turn loop: SDK streaming, cancel, media resolution, recall before each call, recorded fake-transport tests.
 - [ ] 2.2 Memory: retrieval with consent/time/provider filters, one-hop links, "why", remember/correct/forget routes; correction test across sessions.
-- [ ] 2.3 Work and effects: due-work tick service, invitations with quiet hours, Todoist crash-after-dispatch restart test with one remote create.
+- [x] 2.3 Work and effects: due-work tick service, invitations with quiet hours, Todoist crash-after-dispatch restart test with one remote create. (c005/agency)
+  - [x] 2.3.1 Triggers: `sky.viewing` clear window (watch + localDate) and a returning motif in the habitat's own claims (`change` trigger).
+  - [x] 2.3.2 Research assignment: child job of an intention, narrower scope and budget, two public sources, checkpointed, resumes after a crash; `research` artifact + invitation.
+  - [x] 2.3.3 `browser.read`: pinned chromium-headless-shell, fresh context, downloads denied, every request and redirect hop allowlisted.
+  - [x] 2.3.4 Todoist `reconcile` via `find-tasks` (fingerprint match, adopt one; otherwise needs review).
+  - [ ] 2.3.5 UnderSelf `reconcile` (record_dream ambiguity stays needs_review until then).
 - [ ] 2.4 Organ packs and renderers for the new kinds.
 - [ ] 2.5 Experience on fixture events; E2E smoke after the first memory-to-turn slice.

@@ -38,7 +38,7 @@ Discovery and failure fixtures per service:
 | One meaningful upstream error | `error.reading-limit.json` | `error.project-not-found.json` |
 | Ambiguous write (sent, outcome unknown) | `ambiguous-write.record-dream.json`, `ambiguous-write.incomplete-save.json` | `ambiguous-write.no-response.json`, `ambiguous-write.unreported.json` |
 
-Not mapped, so not fixtured: UnderSelf has no edit or delete tool (documented). Todoist `find-tasks` would be needed to reconcile an ambiguous create, because there is no task ID to fetch.
+Not mapped, so not fixtured: UnderSelf has no edit or delete tool (documented). Todoist `find-tasks` (added 2026-12-03 from [Doist/todoist-ai `find-tasks.ts`](https://github.com/Doist/todoist-ai/blob/main/src/tools/find-tasks.ts)) is used only to reconcile an ambiguous create, because there is no task ID to fetch: `todoist/find-tasks.normal.json` and the `find-tasks` entry in `tools-list.json`. It lists active tasks only, so an empty answer is not proof that a create did not happen.
 
 ## Auth model each service documents
 

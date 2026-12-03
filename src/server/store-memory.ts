@@ -44,6 +44,12 @@ export function memoryStore(db: Db, habitatId: string, iso: () => string): Memor
 
   const add = (input: ClaimInput): ClaimRecord => {
     const c = ClaimInput.parse(input);
+    // Only the person (or an import of the person's own records) can report something as a user_report.
+    // A creature or service guess is model_inference, external_fact, computed and so on. Enforced here,
+    // at the one write boundary, so no list or detail view can ever show such a row as the person's word.
+    if (c.observationClass === 'user_report' && c.author.kind !== 'person' && c.author.kind !== 'import') {
+      throw new Error(`A ${c.author.kind} cannot write a user_report; store it as model_inference or the class that matches how it is known.`);
+    }
     const id = `clm_${randomUUID()}`;
     const at = iso();
     const eff = c.effective;
