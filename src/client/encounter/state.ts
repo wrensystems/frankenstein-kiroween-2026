@@ -49,8 +49,6 @@ export type Entry =
       error?: string;
       /** Set when the creature proposed it mid-turn. The tool call it belongs to. */
       callId?: string;
-      /** True while the turn that proposed it is still open and waiting for the answer. */
-      live?: boolean;
       /** What actually happened, read back after the write. Sits on the card it belongs to. */
       receipt?: Receipt;
     }
@@ -160,10 +158,19 @@ function closeStream(state: EncounterState): EncounterState {
   };
 }
 
+/**
+ * A stopped turn keeps no half-written message: the server stores none and replay will not show it,
+ * so the words that were still arriving leave the table too.
+ */
+function dropStream(state: EncounterState): EncounterState {
+  if (!state.streamId) return state;
+  return { ...state, streamId: undefined, entries: state.entries.filter((e) => e.id !== state.streamId) };
+}
+
 /** A turn is over (done, stopped or failed): nothing is arriving, nothing is stopping. */
 const settled = (state: EncounterState): EncounterState => {
   const s = closeStream(state);
-  const loose = s.entries.some((e) => (e.kind === 'approval' && e.live) || (e.kind === 'step' && e.status === 'running'));
+  const loose = s.entries.some((e) => e.kind === 'step' && e.status === 'running');
   return {
     ...s,
     stopping: false,
@@ -171,7 +178,7 @@ const settled = (state: EncounterState): EncounterState => {
     // Nothing is still running or waiting on a turn that has ended.
     entries: loose
       ? s.entries.map((e) =>
-          e.kind === 'approval' && e.live ? { ...e, live: false } : e.kind === 'step' && e.status === 'running' ? { ...e, status: 'stopped' as const } : e,
+          e.kind === 'step' && e.status === 'running' ? { ...e, status: 'stopped' as const } : e,
         )
       : s.entries,
   };
@@ -305,26 +312,32 @@ export function reduce(state: EncounterState, action: Action): EncounterState {
           const record = ev.approval;
           // Approving runs this same request as an explicit control, which the server matches to the approval.
           const request: TurnRequest = {
-            text: `Go ahead: ${record.capability}`,
+            text: 'Yes, go ahead with that.',
             evidenceIds: [],
             invoke: { capability: record.capability, args: record.payload },
           };
           return push(
             state,
-            (id) => ({ id, kind: 'approval', callId: ev.callId, record, request, status: 'pending', live: state.busy }),
+            (id) => ({ id, kind: 'approval', callId: ev.callId, record, request, status: 'pending' }),
             { phase: 'waiting', announcement: 'Waiting for your approval. Nothing has been sent.' },
           );
         }
         case 'receipt': {
-          const held = state.entries.some((e) => e.kind === 'approval' && !!ev.callId && e.callId === ev.callId);
           const said = `${ev.receipt.verb}: ${ev.receipt.status === 'confirmed' ? 'confirmed by reading it back' : 'not confirmed yet'}.`;
-          if (held) {
+          // The approval card it answers: the same call, or, once approved, the same capability and destination
+          // (an approved write runs in a later turn, so its call has a new ID).
+          const home = state.entries.find(
+            (e): e is Extract<Entry, { kind: 'approval' }> =>
+              e.kind === 'approval' &&
+              !e.receipt &&
+              ((!!ev.callId && e.callId === ev.callId) ||
+                (e.status === 'approved' && e.record.capability === ev.receipt.capability && e.record.target === ev.receipt.destination)),
+          );
+          if (home) {
             return {
               ...state,
               announcement: said,
-              entries: state.entries.map((e) =>
-                e.kind === 'approval' && e.callId === ev.callId ? { ...e, receipt: ev.receipt, status: e.status === 'declined' ? e.status : 'approved' } : e,
-              ),
+              entries: state.entries.map((e) => (e.id === home.id && e.kind === 'approval' ? { ...e, receipt: ev.receipt, status: 'approved' } : e)),
             };
           }
           return push(state, (id) => ({ id, kind: 'receipt', callId: ev.callId, receipt: ev.receipt }), { announcement: said });
@@ -332,7 +345,7 @@ export function reduce(state: EncounterState, action: Action): EncounterState {
         case 'work':
           return applyJob(state, ev.work, false);
         case 'turn.cancelled':
-          return push(settled(state), (id) => ({ id, kind: 'notice', text: 'Stopped. Your draft is kept.' }), {
+          return push(settled(dropStream(state)), (id) => ({ id, kind: 'notice', text: 'Stopped. Your draft is kept.' }), {
             busy: false,
             phase: 'idle',
             announcement: 'Stopped.',
@@ -388,10 +401,10 @@ export function reduce(state: EncounterState, action: Action): EncounterState {
     }
 
     case 'aborted':
-      return push(settled(state), (id) => ({ id, kind: 'notice', text: 'Stopped. Your draft is kept.' }), { busy: false, phase: 'idle', announcement: 'Stopped.' });
+      return push(settled(dropStream(state)), (id) => ({ id, kind: 'notice', text: 'Stopped. Your draft is kept.' }), { busy: false, phase: 'idle', announcement: 'Stopped.' });
 
     case 'error':
-      return push(settled(state), (id) => ({ id, kind: 'notice', text: `${action.message} Your draft is kept.` }), { busy: false, phase: 'idle', announcement: action.message });
+      return push(settled(dropStream(state)), (id) => ({ id, kind: 'notice', text: `${action.message} Your draft is kept.` }), { busy: false, phase: 'idle', announcement: action.message });
 
     case 'stopping':
       return state.busy ? { ...state, stopping: true, announcement: 'Stopping.' } : state;

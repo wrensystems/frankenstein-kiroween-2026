@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useReducer, useRef } from 'react';
 import type { ApprovalRecord, StoredArtifact, TurnRequest, WorkUpdate } from '../../shared/contracts';
 import { fetchEncounter, sendTurn } from '../api';
-import { cancelTurn } from '../cognition/calls';
+import { stopTurn } from '../cognition/stop';
 import { initialState, reduce } from './state';
 
 /** How long the creature stays in its speaking pose after the last word. */
@@ -80,8 +80,7 @@ export function useEncounter() {
     if (!ac) return;
     const turnId = stateRef.current.turnId;
     dispatch({ type: 'stopping' });
-    if (!turnId) return ac.abort();
-    void cancelTurn(turnId).then((ok) => (ok ? window.setTimeout(() => ac.abort(), STOP_GRACE_MS) : ac.abort()));
+    void stopTurn(turnId, () => ac.abort(), STOP_GRACE_MS);
   }, []);
   const reopen = useCallback((stored: StoredArtifact) => dispatch({ type: 'reopen', stored }), []);
   const notify = useCallback((text: string) => dispatch({ type: 'notice', text }), []);

@@ -1,5 +1,6 @@
 import { createElement } from 'react';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { stopTurn } from '../src/client/cognition/stop';
 import type { ApprovalRecord, ClaimDetail, ClaimRecord, JobRecord, Provenance, Receipt, StoredArtifact, TurnEvent, WorkUpdate } from '../src/shared/contracts';
 import { CLASS_INFO } from '../src/client/cognition/claims';
 import { afterAction } from '../src/client/cognition/ClaimCard';
@@ -64,7 +65,7 @@ describe('streaming conversation', () => {
     expect(s.busy).toBe(false);
   });
 
-  it('stops on turn.cancelled, keeps what arrived and says the draft is kept', () => {
+  it('stops on turn.cancelled, drops the unfinished message (the server keeps none) and says the draft is kept', () => {
     const s = play(
       [
         { type: 'turn.accepted', turnId: 't1', habitatId: 'h', at: prov.retrievedAt },
@@ -79,7 +80,7 @@ describe('streaming conversation', () => {
     expect(s.entries.find((e) => e.kind === 'step')).toMatchObject({ status: 'stopped' });
     expect(s.busy).toBe(false);
     expect(s.turnId).toBeUndefined();
-    expect(creatureLines(s)[0]).toMatchObject({ text: 'Wait', streaming: false });
+    expect(creatureLines(s)).toHaveLength(0);
     expect(s.entries.at(-1)).toMatchObject({ kind: 'notice', text: expect.stringContaining('draft is kept') });
   });
 
@@ -93,16 +94,63 @@ describe('streaming conversation', () => {
   });
 });
 
+describe('Stop', () => {
+  const fakeFetch = (status: number) => {
+    const calls: { url: string; method?: string }[] = [];
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      calls.push({ url, method: init?.method });
+      return new Response(JSON.stringify({ turnId: 't 1' }), { status });
+    });
+    return calls;
+  };
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  it('posts to the turn cancel route first and drops the local reader only after the grace period', async () => {
+    vi.useFakeTimers();
+    const calls = fakeFetch(202);
+    const abort = vi.fn();
+    await stopTurn('t 1', abort, 2500);
+    expect(calls).toEqual([{ url: '/api/turns/t%201/cancel', method: 'POST' }]);
+    expect(abort).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(2500);
+    expect(abort).toHaveBeenCalledOnce();
+  });
+
+  it('drops the reader at once when the server cannot be asked or refuses', async () => {
+    const none = vi.fn();
+    const calls = fakeFetch(501);
+    await stopTurn(undefined, none, 2500);
+    expect(none).toHaveBeenCalledOnce();
+    expect(calls).toHaveLength(0);
+    const refused = vi.fn();
+    await stopTurn('t1', refused, 2500);
+    expect(refused).toHaveBeenCalledOnce();
+  });
+});
+
 describe('proposed actions and receipts', () => {
   it('holds a proposed write as an exact preview, with the request that carries it out once approved', () => {
     const s = play([{ type: 'approval.required', callId: 'c1', approval }], started());
     const a = s.entries.find((e) => e.kind === 'approval');
-    expect(a).toMatchObject({ status: 'pending', callId: 'c1', live: true, request: { invoke: { capability: 'task.create', args: { title: 'Water the fern' } } } });
+    expect(a).toMatchObject({ status: 'pending', callId: 'c1', request: { invoke: { capability: 'task.create', args: { title: 'Water the fern' } } } });
     expect(s.phase).toBe('waiting');
     // The same approval arriving twice is one card.
     expect(play([{ type: 'approval.required', callId: 'c1', approval }], s).entries.filter((e) => e.kind === 'approval')).toHaveLength(1);
-    // Once the turn ends, nothing is waiting on it any more.
-    expect(reduce(s, { type: 'ended' }).entries.find((e) => e.kind === 'approval')).toMatchObject({ live: false });
+  });
+
+  it('gives the receipt of an approved write, run in a later turn, to the card that asked', () => {
+    let s = play([{ type: 'approval.required', callId: 'c1', approval }], started());
+    s = reduce(s, { type: 'approvalState', id: s.entries.find((e) => e.kind === 'approval')!.id, status: 'approved' });
+    s = reduce(reduce(s, { type: 'ended' }), { type: 'sent', turn: { text: 'Yes, go ahead with that.', evidenceIds: [] }, echo: false, attachments: [] });
+    // The new turn has a new call ID; capability and destination still match.
+    s = play([{ type: 'receipt', callId: 'c9', receipt }], s);
+    expect(s.entries.find((e) => e.kind === 'approval')).toMatchObject({ receipt: { effectKey: 'task:1' } });
+    // A receipt for some other destination does not borrow it.
+    const other = play([{ type: 'receipt', callId: 'c10', receipt: { ...receipt, effectKey: 'x', destination: 'todoist:project/2' } }], s);
+    expect(other.entries.filter((e) => e.kind === 'receipt')).toHaveLength(1);
   });
 
   it('puts the receipt on the approval card it belongs to, labelled simulated', () => {

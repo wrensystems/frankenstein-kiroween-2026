@@ -130,17 +130,19 @@ export function App() {
       return;
     }
     setApproval(entry.id, 'approved');
-    // A proposal made inside a turn that is still open is carried out by that turn; only otherwise is it run now.
-    // shortcut: assumes the open stream resumes after the approval; if the server ends the turn instead, ask again.
-    if (entry.live && state.busy) return;
-    await run(entry.request, { echo: false });
+    // A proposal is a preview: the turn that made it does not wait. The approved request runs as its own
+    // turn, as soon as any turn still finishing has ended.
+    if (state.busy) queued.current = entry.request;
+    else await run(entry.request, { echo: false });
   }
 
-  function declineProposal(entry: Extract<Entry, { kind: 'approval' }>) {
-    setApproval(entry.id, 'declined');
-    // A turn waiting on this answer has nothing more to do once it is refused.
-    if (entry.live && state.busy) stop();
-  }
+  const queued = useRef<TurnRequest>(undefined);
+  useEffect(() => {
+    if (state.busy || !queued.current) return;
+    const request = queued.current;
+    queued.current = undefined;
+    void run(request, { echo: false });
+  }, [state.busy, run]);
 
   async function send(turn: TurnRequest, opts: { echo?: boolean; fromDraft?: boolean } = {}) {
     const files = opts.fromDraft ? attachments : [];
@@ -232,7 +234,7 @@ export function App() {
             onStop={stop}
             onRetry={retry}
             onApprove={(entry) => void approveAndRun(entry)}
-            onDecline={declineProposal}
+            onDecline={(entry) => setApproval(entry.id, 'declined')}
             tail={
               <Invitations
                 invitations={visibleInvitations(background.invitations, new Date())}
