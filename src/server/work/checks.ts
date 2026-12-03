@@ -112,20 +112,29 @@ const READERS: Record<string, (r: OrganResult, i: IntentionRecord, now: Date) =>
 // shortcut: a small English stop list; motifs in other languages need a per-habitat list.
 const STOP = new Set('about after again also because been before being came come could dream dreamed dreams every from have here into just like more most much never only other over really same some still than that their them then there these they thing this those through very want was were what when where which while with would your'.split(' '));
 
-/** Words of at least four letters that appear in two or more of the person's own entries on different days. */
+/** Words people use to ask for a watch; they say what to do, not what to look for. */
+const ASKING = new Set('tell let know told notice watch keep keeps kept keeping coming comes back returns return returning appears show tells whether the and for you are but not has had her his him its our out she who why how can did get got may now off one own say see set too two use way yet any all if'.split(' '));
+
+/** Words of at least four letters (or a shorter one the intention itself names) that appear in two or more of the person's own entries on different days. */
 export function returningMotif(claims: ClaimRecord[], i: IntentionRecord): { term: string; claims: ClaimRecord[]; offer: InvitationInput } | undefined {
   // Only what the person reported (directly or by importing their own records) is "your entries".
   const own = claims.filter((c) => c.consentFutureUse && c.observationClass === 'user_report' && (c.author.kind === 'person' || c.author.kind === 'import') && c.text);
   const day = (c: ClaimRecord) => (c.effective ? ('at' in c.effective ? c.effective.at : c.effective.from) : c.createdAt).slice(0, 10);
+  // The person's own words in the intention come first: "the owl keeps coming back" looks for "owl" (even though it
+  // is short) before any other word that happens to repeat. A plural matches its singular.
+  // shortcut: English-only, a plural is just a trailing "s"; other languages need real stemming.
+  const stem = (w: string) => w.replace(/s$/, '');
+  const asked = new Set((i.outcome.toLowerCase().match(/\p{L}{3,}/gu) ?? []).filter((w) => !STOP.has(w) && !ASKING.has(w)).map(stem));
   const byTerm = new Map<string, ClaimRecord[]>();
   for (const c of own) {
-    const words = new Set((c.text.toLowerCase().match(/\p{L}{4,}/gu) ?? []).filter((w) => !STOP.has(w)));
+    const words = new Set((c.text.toLowerCase().match(/\p{L}{3,}/gu) ?? []).filter((w) => !STOP.has(w) && (w.length >= 4 || asked.has(stem(w)))));
     for (const w of words) byTerm.set(w, [...(byTerm.get(w) ?? []), c]);
   }
+  const named = (term: string) => asked.has(stem(term));
   const candidates = [...byTerm.entries()]
     .map(([term, cs]) => ({ term, cs: [...cs].sort((a, b) => day(a).localeCompare(day(b))) }))
     .filter(({ cs }) => new Set(cs.map(day)).size >= 2)
-    .sort((a, b) => day(b.cs.at(-1)!).localeCompare(day(a.cs.at(-1)!)) || b.cs.length - a.cs.length || a.term.localeCompare(b.term));
+    .sort((a, b) => Number(named(b.term)) - Number(named(a.term)) || day(b.cs.at(-1)!).localeCompare(day(a.cs.at(-1)!)) || b.cs.length - a.cs.length || a.term.localeCompare(b.term));
   const best = candidates[0];
   if (!best) return undefined;
   const latest = best.cs.at(-1)!;

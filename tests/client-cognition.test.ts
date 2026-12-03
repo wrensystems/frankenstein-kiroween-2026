@@ -281,6 +281,18 @@ describe('remembered details', () => {
   });
 });
 
+describe('text artifact links', () => {
+  it('makes http(s) markdown links into links and leaves other schemes as plain text', async () => {
+    const { renderToStaticMarkup } = await import('react-dom/server');
+    const { markdownBlocks } = await import('../src/client/artifacts/text');
+    const body = '[Open it](https://www.inaturalist.org/taxa/20414) · [bad](javascript:alert(1))';
+    const out = renderToStaticMarkup(createElement('div', null, markdownBlocks(body, true)));
+    expect(renderToStaticMarkup(createElement('div', null, markdownBlocks(body)))).not.toContain('<a ');
+    expect(out).toContain('<a href="https://www.inaturalist.org/taxa/20414" target="_blank" rel="noopener noreferrer">Open it</a>');
+    expect(out).not.toContain('href="javascript');
+  });
+});
+
 describe('renderers for research and invitation (server-side render smoke)', () => {
   async function html(kind: 'research' | 'invitation', payload: unknown) {
     const { renderToStaticMarkup } = await import('react-dom/server');

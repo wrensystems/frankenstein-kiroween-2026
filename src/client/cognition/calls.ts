@@ -63,7 +63,7 @@ export const claimAction = (claimId: string, action: ClaimAction) =>
 // --- work and invitations ------------------------------------------------
 
 export const listJobs = () => call(ApiPaths.jobs, z.object({ jobs: z.array(JobRecord) }).parse);
-export const listInvitations = () => call(ApiPaths.invitations, z.object({ invitations: z.array(InvitationRecord) }).parse);
+export const listInvitations = () => call(ApiPaths.invitations, z.object({ invitations: z.array(InvitationRecord), held: z.number().int().nonnegative().default(0) }).parse);
 export const invitationAction = (invitationId: string, action: InvitationAction) =>
   call(id(ApiPaths.invitation, 'invitationId', invitationId), InvitationRecord.parse, { method: 'POST', body: action });
 export const getQuietHours = () => call(ApiPaths.quietHours, QuietHours.nullable().parse);

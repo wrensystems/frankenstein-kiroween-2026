@@ -14,6 +14,7 @@ const POLL_MS = 15_000;
 export function useBackground(key: string, onJobs: (jobs: WorkUpdate[]) => void) {
   const [invitations, setInvitations] = useState<InvitationRecord[]>([]);
   const [quiet, setQuiet] = useState<QuietHours | null>(null);
+  const [held, setHeld] = useState(0);
   const dead = useRef({ jobs: false, invitations: false });
   const shown = useRef(new Set<string>());
   const onJobsRef = useRef(onJobs);
@@ -30,8 +31,10 @@ export function useBackground(key: string, onJobs: (jobs: WorkUpdate[]) => void)
     }
     if (!dead.current.invitations) {
       try {
-        const { invitations: list } = await listInvitations();
+        // The server already holds back what this person's own preferences keep quiet, so everything listed here is on screen.
+        const { invitations: list, held: waiting } = await listInvitations();
         setInvitations(list);
+        setHeld(waiting);
         // Telling the server once that it was seen is what stops a pending invitation being offered again.
         for (const i of list) {
           if (i.status === 'pending' && !shown.current.has(i.id)) {
@@ -52,6 +55,7 @@ export function useBackground(key: string, onJobs: (jobs: WorkUpdate[]) => void)
     shown.current = new Set();
     setInvitations([]);
     setQuiet(null);
+    setHeld(0);
     void refresh();
     const t = window.setInterval(() => document.visibilityState === 'visible' && void refresh(), POLL_MS);
     return () => window.clearInterval(t);
@@ -60,5 +64,5 @@ export function useBackground(key: string, onJobs: (jobs: WorkUpdate[]) => void)
   /** Drop one invitation from view after the person answered it. */
   const settle = useCallback((id: string) => setInvitations((list) => list.filter((i) => i.id !== id)), []);
 
-  return { invitations, quiet, refresh, settle };
+  return { invitations, held, quiet, refresh, settle };
 }

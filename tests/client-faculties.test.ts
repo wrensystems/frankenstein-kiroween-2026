@@ -37,6 +37,8 @@ describe('faculty states', () => {
     expect(howItRuns(sim, 'cache')).toMatchObject({ mode: 'cache', basis: 'seen' });
     expect(howItRuns(organ({ connection: { state: 'ready', service: 'https://api.artic.edu' } }))).toMatchObject({ mode: 'live', basis: 'expected' });
     expect(howItRuns(organ({}))).toMatchObject({ mode: 'local', basis: 'expected' });
+    // A local browser names no web address, so it is not "an outside service".
+    expect(howItRuns(organ({ connection: { state: 'ready', service: 'chromium-headless-shell (local, pinned to playwright-core)' } }))).toMatchObject({ mode: 'local', basis: 'expected' });
   });
 });
 

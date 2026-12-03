@@ -48,9 +48,8 @@ export function howItRuns(o: OrganDescription, observed?: Execution): { mode: Ex
   if (declaresSimulated(o.connection.service)) {
     return { mode: 'simulated', detail: `${hosts ?? 'the service'} is not contacted; answers come from fixtures`, basis: 'declared' };
   }
-  return o.connection.service
-    ? { mode: 'live', detail: hosts ?? 'an outside service', basis: 'expected' }
-    : { mode: 'local', detail: 'no outside service', basis: 'expected' };
+  // A service text with no web address (a local browser, say) names nothing outside this machine.
+  return hosts ? { mode: 'live', detail: hosts, basis: 'expected' } : { mode: 'local', detail: 'no outside service', basis: 'expected' };
 }
 
 const BASIS: Record<Basis, string> = {
