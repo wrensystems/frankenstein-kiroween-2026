@@ -15,6 +15,13 @@
   background: var(--accent);
   animation: caret var(--dur-breath) steps(1, end) infinite;
 }
+/* A cited remembered note: a small mark, never the raw ID. */
+.line__cite {
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
 @keyframes caret {
   50% {
     opacity: 0;

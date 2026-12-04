@@ -14,6 +14,7 @@ import {
   EffectRecord,
   EgressReservation,
   InferenceGrant,
+  InferenceUsageRecord,
   NonApplicationProof,
   Provenance,
   type Effect,
@@ -543,18 +544,19 @@ export class Store {
    * room or nothing is reserved. No ledger, no account row, or an exhausted
    * account means no egress.
    */
-  reserveInference(habitatId: string, providerId: string, account: string, usd: number, turnId: string | null): EgressReservation | undefined {
+  reserveInference(habitatId: string, providerId: string, account: string, usd: number, turnId: string | null, preferGrantId?: string): EgressReservation | undefined {
     const micros = Math.round(usd * 1e6);
     const at = this.iso();
     const spend = this.spend;
     if (!spend) return undefined;
+    // The grant this turn already charged, else the newest one the person made: never an old leftover first.
     const findGrant = () =>
       this.db
         .prepare(
           `SELECT id FROM inference_grants WHERE habitat_id = ? AND provider_id = ? AND status = 'active' AND expires_at > ?
-             AND reserved_micros + spent_micros + ? <= max_micros ORDER BY created_at LIMIT 1`,
+             AND reserved_micros + spent_micros + ? <= max_micros ORDER BY (id = ?) DESC, created_at DESC, rowid DESC LIMIT 1`,
         )
-        .get(habitatId, providerId, at, micros) as { id: string } | undefined;
+        .get(habitatId, providerId, at, micros, preferGrantId ?? null) as { id: string } | undefined;
     if (!findGrant()) return undefined;
     // The account ledger first: a crash after this leaves it over-reserved, never under.
     if (!spend.reserve(account, micros)) return undefined;
@@ -621,6 +623,43 @@ export class Store {
     // After the local commit: a crash in between leaves the ledger reserved (the safe direction).
     if (toLedger && this.spend) return this.spend.settle(toLedger.account, toLedger.reserved, toLedger.cost);
     return { breach: false };
+  }
+
+  /** Stop a grant from paying for anything more (e.g. a smoke's own grant when the smoke ends). Holds stay. */
+  revokeInferenceGrant(habitatId: string, grantId: string): void {
+    this.db.prepare(`UPDATE inference_grants SET status = 'revoked' WHERE habitat_id = ? AND id = ?`).run(habitatId, grantId);
+  }
+
+  listInferenceUsage(habitatId: string, status?: InferenceUsageRecord['status']): InferenceUsageRecord[] {
+    return (
+      this.db
+        .prepare(`SELECT * FROM inference_usage WHERE habitat_id = ? AND (? IS NULL OR status = ?) ORDER BY created_at DESC, rowid DESC LIMIT 200`)
+        .all(habitatId, status ?? null, status ?? null) as UsageRow[]
+    ).map(rowToUsage);
+  }
+
+  /**
+   * A person releases one ambiguous hold after checking the provider's own usage
+   * records: the call settles at cost 0 here and in the account ledger, and the
+   * row keeps who released it and when. Only an ambiguous row of this habitat
+   * qualifies; nothing calls this automatically.
+   */
+  releaseInferenceUsage(habitatId: string, usageId: string, releasedBy: string): InferenceUsageRecord | undefined {
+    const at = this.iso();
+    let toLedger: { account: string; reserved: number } | undefined;
+    const done = this.db.transaction(() => {
+      const u = this.db.prepare(`SELECT * FROM inference_usage WHERE habitat_id = ? AND id = ?`).get(habitatId, usageId) as UsageRow | undefined;
+      if (!u || u.status !== 'ambiguous') return false;
+      this.db
+        .prepare(`UPDATE inference_usage SET status = 'settled', cost_micros = 0, settled_at = ?, released_at = ?, released_by = ? WHERE habitat_id = ? AND id = ?`)
+        .run(at, at, releasedBy, habitatId, usageId);
+      this.db.prepare(`UPDATE inference_grants SET reserved_micros = MAX(0, reserved_micros - ?) WHERE habitat_id = ? AND id = ?`).run(u.reserved_micros, habitatId, u.grant_id);
+      if (u.account) toLedger = { account: u.account, reserved: u.reserved_micros };
+      return true;
+    }).immediate();
+    if (!done) return undefined;
+    if (toLedger && this.spend) this.spend.settle(toLedger.account, toLedger.reserved, 0);
+    return this.listInferenceUsage(habitatId).find((r) => r.id === usageId);
   }
 
   // --- habitat switching and reset ------------------------------------------
@@ -757,6 +796,39 @@ function rowToGrant(r: GrantRow): InferenceGrant {
     status: r.status,
     createdAt: r.created_at,
     expiresAt: r.expires_at,
+  });
+}
+
+interface UsageRow {
+  id: string;
+  grant_id: string;
+  turn_id: string | null;
+  reserved_micros: number;
+  input_tokens: number | null;
+  output_tokens: number | null;
+  cost_micros: number | null;
+  status: string;
+  created_at: string;
+  settled_at: string | null;
+  account: string | null;
+  released_at: string | null;
+  released_by: string | null;
+}
+
+function rowToUsage(r: UsageRow): InferenceUsageRecord {
+  return InferenceUsageRecord.parse({
+    id: r.id,
+    grantId: r.grant_id,
+    turnId: r.turn_id,
+    status: r.status,
+    reservedUsd: r.reserved_micros / 1e6,
+    costUsd: r.cost_micros === null ? null : r.cost_micros / 1e6,
+    inputTokens: r.input_tokens,
+    outputTokens: r.output_tokens,
+    createdAt: r.created_at,
+    settledAt: r.settled_at,
+    releasedAt: r.released_at,
+    releasedBy: r.released_by,
   });
 }
 

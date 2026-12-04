@@ -147,7 +147,8 @@ describe('food.lookup', () => {
   });
 
   it('falls back to a dated copy when the service is down, and labels it', async () => {
-    store = openStore(':memory:');
+    // The store's clock dates the cached copy; pin it so the test does not depend on today's date.
+    store = openStore(':memory:', () => NOW);
     good(await lookup({ barcode: '3017624010701' }));
     const later = new Date('2026-12-05T09:00:00.000Z');
     const r = good(await lookup({ barcode: '3017624010701' }, downFetch, later));

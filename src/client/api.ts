@@ -2,6 +2,7 @@ import {
   ApiPaths,
   EncounterHistory,
   ExhibitList,
+  InferenceUsageRecord,
   ProviderBudget,
   ResetResponse,
   SessionInfo,
@@ -10,6 +11,7 @@ import {
   type ExhibitSaveRequest,
   type TurnRequest,
 } from '../shared/contracts';
+import { z } from 'zod';
 
 /** Typed same-origin JSON call; every response is validated against the shared contract. */
 async function call<T>(path: string, parse: (v: unknown) => T, init?: RequestInit): Promise<T> {
@@ -83,6 +85,14 @@ export async function stopTurn(turnId: string | undefined, local: AbortControlle
     local.abort();
   }
 }
+
+/** Live calls of this habitat whose cost is still held because no usage came back. */
+export const fetchHeldUsage = () =>
+  call(`${ApiPaths.inferenceUsage}?status=ambiguous`, (v) => z.object({ usage: z.array(InferenceUsageRecord) }).parse(v).usage);
+
+/** The person releases one held call at cost 0 after checking the provider's own usage page. Local only. */
+export const releaseHeldUsage = (usageId: string) =>
+  call(ApiPaths.releaseUsage.replace(':usageId', encodeURIComponent(usageId)), InferenceUsageRecord.parse, { method: 'POST', body: JSON.stringify({ confirm: true }) });
 
 /** What is left of the shared provider budget (maxUsd - reservedUsd - spentUsd). */
 export const fetchInferenceBudget = () => call(ApiPaths.inferenceBudget, ProviderBudget.parse);

@@ -488,6 +488,28 @@ export const EgressReservation = z.object({
 });
 export type EgressReservation = z.infer<typeof EgressReservation>;
 
+/** One live provider call's spend row. `ambiguous`: no usage came back, so the reservation is still held. */
+export const InferenceUsageRecord = z.object({
+  id: Id,
+  grantId: Id,
+  turnId: Id.nullable(),
+  status: z.enum(['reserved', 'settled', 'ambiguous']),
+  reservedUsd: z.number(),
+  costUsd: z.number().nullable(),
+  inputTokens: z.number().int().nullable(),
+  outputTokens: z.number().int().nullable(),
+  createdAt: IsoTime,
+  settledAt: IsoTime.nullable(),
+  /** Set when a person released an ambiguous hold at cost 0: who (session) and when. */
+  releasedAt: IsoTime.nullable(),
+  releasedBy: z.string().nullable(),
+});
+export type InferenceUsageRecord = z.infer<typeof InferenceUsageRecord>;
+
+/** POST ApiPaths.releaseUsage: the person confirms they checked the provider's own usage and nothing was charged. */
+export const ReleaseUsageRequest = z.object({ confirm: z.literal(true) });
+export type ReleaseUsageRequest = z.infer<typeof ReleaseUsageRequest>;
+
 export const OrganResult = z.object({
   /** Typed content validated against the organ's own result schema. */
   content: z.unknown(),
@@ -1000,6 +1022,8 @@ export const ApiPaths = {
   media: '/api/media', // POST multipart (field "file") -> MediaUploadResponse
   mediaContent: '/api/media/:mediaId', // GET -> the bytes, same origin, habitat-scoped
   inferenceBudget: '/api/inference/budget', // GET -> ProviderBudget (the provider account's global row)
+  inferenceUsage: '/api/inference/usage', // GET ?status -> { usage: InferenceUsageRecord[] } (this habitat)
+  releaseUsage: '/api/inference/usage/:usageId/release', // POST ReleaseUsageRequest -> InferenceUsageRecord (person only, loopback)
   cancelTurn: '/api/turns/:turnId/cancel', // POST -> 202 { turnId } (stub until the live loop: 501)
   // Memory lane (src/server/memory/**, routes/memory.ts)
   recall: '/api/memory/recall', // POST RetrievalQuery -> RetrievalResult
