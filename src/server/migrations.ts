@@ -470,4 +470,13 @@ export const migrations: { version: number; name: string; sql: string }[] = [
       ALTER TABLE invitations ADD COLUMN expires_at TEXT;
     `,
   },
+  {
+    version: 7,
+    name: 'person-released inference holds',
+    sql: `
+      -- Who released an ambiguous hold at cost 0, and when (POST /api/inference/usage/:usageId/release).
+      ALTER TABLE inference_usage ADD COLUMN released_at TEXT;
+      ALTER TABLE inference_usage ADD COLUMN released_by TEXT;
+    `,
+  },
 ];

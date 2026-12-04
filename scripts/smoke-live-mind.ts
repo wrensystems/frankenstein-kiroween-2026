@@ -16,7 +16,7 @@ import { join, resolve } from 'node:path';
 import type { InferenceItem, InferenceStep } from '../src/shared/contracts';
 import { execute } from '../src/server/executor';
 import { INSTRUCTIONS, readOpenAIKey } from '../src/server/inference';
-import { openAIResponsesProvider } from '../src/server/inference/openai-responses';
+import { openAIResponsesProvider, usageAfterFailure } from '../src/server/inference/openai-responses';
 import { DEFAULT_MODEL } from '../src/server/inference/pricing';
 import motif from '../src/server/organs/sound/index';
 import type { Registry } from '../src/server/registry';
@@ -57,11 +57,19 @@ const text = 'Here is a fictional detail from a synthetic habitat: "a blue door 
 const items: InferenceItem[] = [{ type: 'message', role: 'person', text }];
 const report: Record<string, unknown>[] = [];
 
+// The smoke's own grant pays for the smoke only, and is revoked when it ends (also on failure).
+try {
 for (let round = 0; round < MAX_CALLS; round++) {
   const input = { text, items: [...items], evidence: [], tools, round };
   const bound = provider.maxCost!(input);
   if (!bound.ok) throw new Error(bound.reason);
-  const egress = store.reserveInference(habitat.id, provider.info.id, 'openai', bound.maxUsd, null);
+  const egress = store.reserveInference(habitat.id, provider.info.id, 'openai', bound.maxUsd, null, grant.id);
+  if (egress && egress.grantId !== grant.id) {
+    // Only this smoke's grant may pay; give the hold on another grant straight back.
+    store.settleInference(habitat.id, egress.usageId, { inputTokens: 0, outputTokens: 0, costUsd: 0 });
+    console.error("The smoke's grant has no room for this call. Nothing was sent.");
+    break;
+  }
   if (!egress) {
     console.error('The grant or the global budget has no room for this call. Nothing was sent.');
     break;
@@ -83,12 +91,19 @@ for (let round = 0; round < MAX_CALLS; round++) {
         report.push({ round, toolCall: step.capability, args: step.args, ok: outcome.ok });
       }
     }
+  } catch (err) {
+    // A refusal before any model work (bad key, unknown model) cost nothing: settle it at zero.
+    usage = usage ?? (usageAfterFailure(err) as typeof usage);
+    throw err;
   } finally {
     store.settleInference(habitat.id, egress.usageId, usage ?? {});
   }
   report.push({ round, startedAt, model, reservedUsd: bound.maxUsd, inputTokens: usage?.inputTokens, outputTokens: usage?.outputTokens, costUsd: usage?.costUsd ?? 'not reported (kept reserved)', answer: answer || undefined });
   if (answer) items.push({ type: 'message', role: 'creature', text: answer });
   if (!called) break;
+}
+} finally {
+  store.revokeInferenceGrant(habitat.id, grant.id);
 }
 
 const budget = store.providerBudget('openai');

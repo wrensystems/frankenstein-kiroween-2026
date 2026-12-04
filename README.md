@@ -64,6 +64,10 @@ Frankenstein uses the OpenAI Responses API with `gpt-6.2-sol` (US$2 input and US
    await fetch('/api/inference/grants', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ providerId: 'openai-responses', maxCostUsd: 2, hours: 2 }) }).then((r) => r.json())
    ```
    `GET /api/inference/budget` shows what is left of the US$10.00.
+6. A call that was stopped or cut off before OpenAI reported its usage keeps its maximum cost held. `GET /api/inference/usage?status=ambiguous` lists those calls. After you check the [OpenAI usage page](https://platform.openai.com/usage) and see that nothing was charged, release one from the browser console on this computer (the app records your session and the time):
+   ```js
+   await fetch('/api/inference/usage/<usageId>/release', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ confirm: true }) }).then((r) => r.json())
+   ```
 
 The key is read from the environment or the file only. It is never logged, stored or sent anywhere but OpenAI. Requests use `store: false`. Remembered notes go to the model only when you allowed them for later use and did not exclude them from model use. Pictures you select go as low-detail images.
 

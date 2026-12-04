@@ -1,5 +1,6 @@
 import type { FastifyPluginAsync } from 'fastify';
-import { ApiPaths, ApprovalPreviewRequest, InferenceGrantRequest } from '../../shared/contracts';
+import { ApiPaths, ApprovalPreviewRequest, InferenceGrantRequest, InferenceUsageRecord, ReleaseUsageRequest } from '../../shared/contracts';
+import { isLoopbackHost } from '../app';
 import { plainIssues } from '../../shared/plain';
 import { requiresApproval, resolveTarget } from '../executor';
 import { payloadFingerprint } from '../fingerprint';
@@ -52,6 +53,34 @@ const approvals: FastifyPluginAsync = async (app) => {
   app.get(ApiPaths.inferenceBudget, async (_req, reply) => {
     const budget = app.frank.store.providerBudget(app.frank.provider.info.budgetAccount ?? 'openai');
     return budget ?? reply.code(404).send({ error: 'not_found', message: 'No spending budget for this provider account.' });
+  });
+
+  app.get<{ Querystring: { status?: string } }>(ApiPaths.inferenceUsage, async (req, reply) => {
+    const status = InferenceUsageRecord.shape.status.optional().safeParse(req.query.status || undefined);
+    if (!status.success) return reply.code(400).send({ error: 'invalid_query' });
+    return { usage: app.frank.store.listInferenceUsage(req.habitatId, status.data) };
+  });
+
+  // A person releases one ambiguous hold after checking the provider's own usage page. Local only:
+  // refused in hosted mode and on a non-loopback Host; the app's origin checks already refuse cross-site
+  // requests. The model and tools have no route here, and nothing calls it automatically.
+  app.post<{ Params: { usageId: string } }>(ApiPaths.releaseUsage, async (req, reply) => {
+    const host = (() => {
+      try {
+        return new URL(`http://${req.headers.host ?? ''}`).hostname;
+      } catch {
+        return '';
+      }
+    })();
+    if (process.env.FRANKENSTEIN_HOSTED === '1' || !isLoopbackHost(host)) {
+      return reply.code(403).send({ error: 'local_only', message: 'Held spend can only be released on this computer.' });
+    }
+    const parsed = ReleaseUsageRequest.safeParse(req.body);
+    if (!parsed.success) return reply.code(400).send({ error: 'confirm_required', message: 'Confirm that you checked the provider usage and nothing was charged.' });
+    const released = app.frank.store.releaseInferenceUsage(req.habitatId, req.params.usageId, req.sessionId);
+    if (!released) return reply.code(409).send({ error: 'not_ambiguous', message: 'Only a held call of this habitat with no reported usage can be released.' });
+    req.log.info({ usageId: released.id, releasedBy: req.sessionId, reservedUsd: released.reservedUsd }, 'a person released a held inference reservation');
+    return released;
   });
 
   app.post(ApiPaths.inferenceGrants, async (req, reply) => {

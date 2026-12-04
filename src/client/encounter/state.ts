@@ -1,3 +1,4 @@
+import { withoutCitations } from './cite';
 import type {
   ApprovalRecord,
   EncounterHistory,
@@ -297,7 +298,8 @@ export function reduce(state: EncounterState, action: Action): EncounterState {
         case 'text': {
           // The whole message replaces the words that were arriving; it is what is stored and replayed.
           const open = state.streamId && state.entries.some((e) => e.id === state.streamId);
-          const spoken = { phase: 'speaking' as const, announcement: ev.text.length > 240 ? `${ev.text.slice(0, 240)}\u2026` : ev.text };
+          const words = withoutCitations(ev.text);
+          const spoken = { phase: 'speaking' as const, announcement: words.length > 240 ? `${words.slice(0, 240)}\u2026` : words };
           if (open) {
             return {
               ...state,

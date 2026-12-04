@@ -19,7 +19,7 @@ import {
 } from '../../shared/contracts';
 import { execute, requiresApproval, resolveTarget } from '../executor';
 import { payloadFingerprint } from '../fingerprint';
-import { ProviderError } from '../inference/openai-responses';
+import { ProviderError, usageAfterFailure } from '../inference/openai-responses';
 import { sniff } from '../media/sniff';
 
 /** Per tool call: the host deadline the executor enforces. */
@@ -117,6 +117,7 @@ const turns: FastifyPluginAsync = async (app) => {
       const tools = await offeredTools(app);
       let calls = 0;
       let breached = false;
+      let turnGrantId: string | undefined;
       for (let round = 0; round < MAX_ROUNDS; round++) {
         let proposedThisRound = 0;
         let stop = false;
@@ -134,13 +135,15 @@ const turns: FastifyPluginAsync = async (app) => {
           };
           let egress: EgressReservation | undefined;
           if (provider.info.egress) {
-            const reserved = reserve(app, habitatId, turnId, input);
+            const reserved = reserve(app, habitatId, turnId, input, turnGrantId);
             if (!reserved.ok) {
               say(reserved.refusal);
               stop = true;
               break;
             }
             egress = reserved.egress;
+            // Later calls of this turn charge the same grant while it has room.
+            turnGrantId = egress.grantId;
           }
           let usage: { inputTokens?: number; outputTokens?: number; costUsd?: number } = {};
           let produced = false;
@@ -168,6 +171,8 @@ const turns: FastifyPluginAsync = async (app) => {
               await runCall(step, round === 0 ? turn.invoke : undefined);
             }
           } catch (err) {
+            // A refusal before any model work cost nothing: settle it at zero instead of holding it.
+            usage = usageAfterFailure(err) ?? usage;
             const retry = !abort.signal.aborted && !produced && err instanceof ProviderError && err.retryable && attempt < MAX_PROVIDER_RETRIES;
             if (!retry) throw err;
             req.log.warn({ turnId, round, attempt }, 'provider call produced nothing; retrying once with a new reservation');
@@ -361,6 +366,7 @@ function reserve(
   habitatId: string,
   turnId: string,
   input: Omit<InferenceInput, 'egress'>,
+  grantId?: string,
 ): { ok: true; egress: EgressReservation } | { ok: false; refusal: string } {
   const { store, provider } = app.frank;
   const refuse = (refusal: string) => ({ ok: false as const, refusal });
@@ -368,7 +374,7 @@ function reserve(
   const account = provider.info.budgetAccount;
   if (!bound.ok) return refuse(`${provider.info.label} refused this call: ${bound.reason} Nothing was sent.`);
   if (!account) return refuse(`${provider.info.label} names no provider account with a spending budget. Nothing was sent.`);
-  const egress = store.reserveInference(habitatId, provider.info.id, account, bound.maxUsd, turnId);
+  const egress = store.reserveInference(habitatId, provider.info.id, account, bound.maxUsd, turnId, grantId);
   if (egress) return { ok: true, egress };
   const budget = store.providerBudget(account);
   if (budget?.exhausted) return refuse(`Live calls on the shared ${account} budget are paused: a charge exceeded its reservation and needs review. Nothing was sent.`);

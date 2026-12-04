@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react';
 import { Meta } from '../components/Meta';
 import { WhyPanel } from '../cognition/WhyPanel';
 import { ReceiptNote } from './Outcomes';
+import { splitCitations, withoutCitations } from './cite';
 import { EXECUTION, clock } from '../components/format';
 import type { Execution } from '../../shared/contracts';
 import type { Entry } from './state';
@@ -13,10 +14,19 @@ export function CreatureLine({ text, streaming, explainable = false }: { text: s
   return (
     <div className="line line--creature" aria-busy={streaming || undefined}>
       <p>
-        {text}
+        {splitCitations(text, streaming).map((part, i) =>
+          part.kind === 'text' ? (
+            part.text
+          ) : (
+            <span key={i} className="line__cite" title="From something you let me keep">
+              {' '}
+              <span aria-hidden="true">&#10045;</span> remembered
+            </span>
+          ),
+        )}
         {streaming ? <span className="line__caret" aria-hidden="true" /> : null}
       </p>
-      {streaming || !explainable ? null : <WhyPanel text={text} />}
+      {streaming || !explainable ? null : <WhyPanel text={withoutCitations(text)} />}
     </div>
   );
 }

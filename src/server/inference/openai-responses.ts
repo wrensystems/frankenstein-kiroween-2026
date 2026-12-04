@@ -24,16 +24,29 @@ import { MODEL_PRICES, boundImageTokens, boundInputTokens, maxCallCost, reported
 export const toToolName = (capability: string) => capability.replace(/\./g, '__');
 export const fromToolName = (name: string) => name.replace(/__/g, '.');
 
-/** Thrown for provider failures. `retryable` = nothing was produced and a later identical call may succeed. */
+/**
+ * Thrown for provider failures. `retryable` = nothing was produced and a later
+ * identical call may succeed. `notSent` = the service refused the request
+ * before any model work (a 4xx answer to the create call, before the stream),
+ * so it cost nothing and its reservation may be settled at zero.
+ */
 export class ProviderError extends Error {
   constructor(
     message: string,
     readonly retryable: boolean,
+    readonly notSent = false,
   ) {
     super(message);
     this.name = 'ProviderError';
   }
 }
+
+/**
+ * Refusals that mean the request was not processed: bad request, bad key,
+ * forbidden, unknown model, unprocessable, rate limited. Not 408/409 or 5xx,
+ * where work may have started.
+ */
+const REFUSED_BEFORE_WORK = new Set([400, 401, 403, 404, 422, 429]);
 
 /** Adapter-private state carried on a tool call for the next round: the provider's call ID and its reasoning items. */
 const ReplayState = z.object({
@@ -235,27 +248,31 @@ export function sdkTransport(apiKey: string): StreamTransport {
     try {
       stream = await client.responses.create(body, { signal });
     } catch (err) {
-      throw toProviderError(err, signal);
+      throw toProviderError(err, signal, true);
     }
     try {
       for await (const event of stream) yield event;
     } catch (err) {
-      throw toProviderError(err, signal);
+      throw toProviderError(err, signal, false);
     }
   };
 }
 
 /** Plain messages without request details or headers; the key never appears in them. */
-function toProviderError(err: unknown, signal: AbortSignal): unknown {
+export function toProviderError(err: unknown, signal: AbortSignal, beforeStream: boolean): unknown {
   if (signal.aborted) return signal.reason ?? err;
   if (err instanceof OpenAI.APIConnectionError) return new ProviderError('Could not reach the model service.', true);
   if (err instanceof OpenAI.APIError) {
     const status = err.status ?? 0;
     const retryable = status === 429 || status >= 500;
-    return new ProviderError(`The model service answered HTTP ${status || 'error'}${err.code ? ` (${err.code})` : ''}.`, retryable);
+    const notSent = beforeStream && REFUSED_BEFORE_WORK.has(status);
+    return new ProviderError(`The model service answered HTTP ${status || 'error'}${err.code ? ` (${err.code})` : ''}.`, retryable, notSent);
   }
   return new ProviderError('The model call failed.', false);
 }
+
+/** Usage to settle a call with: zero for a refusal before any model work, else nothing (kept reserved). */
+export const usageAfterFailure = (err: unknown) => (err instanceof ProviderError && err.notSent ? { inputTokens: 0, outputTokens: 0, costUsd: 0 } : undefined);
 
 /** Image tokens for the bound, read from the picture's own header; undefined = refuse. */
 function imageTokens(model: string, items: InferenceItem[], prices: Readonly<Record<string, ModelPrice>>): number | undefined {
